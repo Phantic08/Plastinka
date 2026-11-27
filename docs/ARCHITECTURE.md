@@ -47,7 +47,7 @@ flowchart LR
 
 ## 1. Desktop Wallpaper Layer & Windows 11 24H2/25H2 Engine
 
-Mounting a hardware-accelerated Chromium (`WebView2`) surface behind desktop icons without breaking icon selection, drag-and-drop, `Win + D`, or Virtual Desktops is notoriously fragile on modern Windows. Plastinka handles both legacy and modern Windows desktop architectures in [`DesktopWallpaperManager.cs`](../src/AuraDesk.Host/Native/DesktopWallpaperManager.cs):
+Mounting a hardware-accelerated Chromium (`WebView2`) surface behind desktop icons without breaking icon selection, drag-and-drop, `Win + D`, or Virtual Desktops is notoriously fragile on modern Windows. Plastinka handles both legacy and modern Windows desktop architectures in [`DesktopWallpaperManager.cs`](../src/Plastinka.Host/Native/DesktopWallpaperManager.cs):
 
 ### Dual-Architecture Parenting
 1. **Classic Windows 10 / 11 (≤ 23H2):**
@@ -59,7 +59,7 @@ Mounting a hardware-accelerated Chromium (`WebView2`) surface behind desktop ico
 
 ### Click-Through Interaction Without Blocking Desktop Icons
 - While mounted behind icons, `DesktopSurfaceForm` is non-activating (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) so clicking the desktop never steals focus or breaks marquee icon selection.
-- [`DesktopMouseHook.cs`](../src/AuraDesk.Host/Native/DesktopMouseHook.cs) installs a lightweight `WH_MOUSE_LL` observer that forwards pointer hover/clicks to interactive widgets (Play/Pause on vinyl, seek bar, lyric seek) **only when the cursor is over empty desktop space** — never swallowing clicks on desktop icons, folders, or other windows.
+- [`DesktopMouseHook.cs`](../src/Plastinka.Host/Native/DesktopMouseHook.cs) installs a lightweight `WH_MOUSE_LL` observer that forwards pointer hover/clicks to interactive widgets (Play/Pause on vinyl, seek bar, lyric seek) **only when the cursor is over empty desktop space** — never swallowing clicks on desktop icons, folders, or other windows.
 - **Edit Mode safety (`SetEditMode`):** When entering drag-and-drop layout mode, the surface detaches cleanly to floating interactive mode. On exit, Plastinka remounts cleanly behind `SHELLDLL_DefView` (`SyncSurfacesToMonitors`) so Windows 11 DirectComposition never loses desktop icons.
 - **Resilience:** `WndProc` intercepts `WM_SYSCOMMAND / SC_MINIMIZE` so `Win + D` and 3-finger trackpad Show Desktop gestures cannot minimize the wallpaper, backed by a 450 ms lightweight watchdog.
 
@@ -71,7 +71,7 @@ Mounting a hardware-accelerated Chromium (`WebView2`) surface behind desktop ico
 ## 2. Zero-Latency Audio DSP Pipeline (`16 ms`)
 
 ### Capture Layer
-- **Windows ([`WasapiAudioService.cs`](../src/AuraDesk.Host/Services/WasapiAudioService.cs)):** Uses NAudio `WasapiLoopbackCapture` in shared mode to tap the default render endpoint directly from the Windows Audio Engine. Works with every audio source on the PC (browsers, Spotify, Telegram, games, DAWs, local files) with zero virtual cables.
+- **Windows ([`WasapiAudioService.cs`](../src/Plastinka.Host/Services/WasapiAudioService.cs)):** Uses NAudio `WasapiLoopbackCapture` in shared mode to tap the default render endpoint directly from the Windows Audio Engine. Works with every audio source on the PC (browsers, Spotify, Telegram, games, DAWs, local files) with zero virtual cables.
 - **macOS 13+ ([`AudioBridge.swift`](../src/Plastinka.Mac/Sources/PlastinkaMac/AudioBridge.swift)):** Uses Apple's native **ScreenCaptureKit** (`SCStream` audio-only configuration) to tap system audio directly without installing BlackHole or third-party kernel drivers.
 
 ### Spectral Analysis & Onset Beat Detection
@@ -95,8 +95,8 @@ Mounting a hardware-accelerated Chromium (`WebView2`) surface behind desktop ico
 Windows SMTC (System Media Transport Controls) updates track positions coarsely (often every 1–5 seconds or only on seek/pause), which causes visible lyric drift in browsers. Plastinka solves this with a priority pipeline:
 
 1. **MV3 Browser Bridge (`browser-extension/` → `127.0.0.1:47821`):**
-   - [`content.js`](../browser-extension/content.js) attaches to the live `<video>` / `<audio>` DOM element on **YouTube Music, YouTube, Yandex Music, and Spotify Web**, reporting exact `currentTime` (ms), `playbackRate`, `videoId`, high-res artwork URL, and on-page lyrics to the local HTTP bridge ([`LocalAudioProxyServer.cs`](../src/AuraDesk.Host/Services/LocalAudioProxyServer.cs)).
-2. **Windows SMTC ([`SmtcMediaService.cs`](../src/AuraDesk.Host/Services/SmtcMediaService.cs)):**
+   - [`content.js`](../browser-extension/content.js) attaches to the live `<video>` / `<audio>` DOM element on **YouTube Music, YouTube, Yandex Music, and Spotify Web**, reporting exact `currentTime` (ms), `playbackRate`, `videoId`, high-res artwork URL, and on-page lyrics to the local HTTP bridge ([`LocalAudioProxyServer.cs`](../src/Plastinka.Host/Services/LocalAudioProxyServer.cs)).
+2. **Windows SMTC ([`SmtcMediaService.cs`](../src/Plastinka.Host/Services/SmtcMediaService.cs)):**
    - Automatically captures native desktop players (Spotify Desktop, VLC, AIMP, Telegram, Apple Music, etc.) and immediately takes over whenever the browser pauses or another player starts playing.
 
 ### Monotonic Phase-Locked Playback Clock ([`usePlaybackClock.ts`](../src/ui/src/utils/usePlaybackClock.ts))
@@ -108,7 +108,7 @@ Windows SMTC (System Media Transport Controls) updates track positions coarsely 
 
 ## 4. 5-Tier Synced Lyrics & Local ONNX AI Forced Alignment
 
-### Lyrics Resolution Cascade ([`LyricsService.cs`](../src/AuraDesk.Host/Services/LyricsService.cs))
+### Lyrics Resolution Cascade ([`LyricsService.cs`](../src/Plastinka.Host/Services/LyricsService.cs))
 When a track starts, Plastinka queries providers in precision order (caching permanently under `.plastinka/lyrics_cache/`):
 
 1. **Kugou Music (KRC)** — native millisecond word-by-word karaoke timing with calibrated **`-150 ms` vocal-attack lead** (so words illuminate right as the vocalist starts singing instead of trailing).
@@ -117,7 +117,7 @@ When a track starts, Plastinka queries providers in precision order (caching per
 4. **LRCLIB** — open community database of synced LRC and plain lyrics.
 5. **Browser Page Lyrics** — fallback text scraped live from YouTube Music / Yandex Music tabs.
 
-### Local Offline AI Word Aligner ([`AiLyricsAlignerService.cs`](../src/AuraDesk.Host/Services/AiLyricsAlignerService.cs) + [`align_server.py`](../src/AuraDesk.Host/Scripts/align_server.py))
+### Local Offline AI Word Aligner ([`AiLyricsAlignerService.cs`](../src/Plastinka.Host/Services/AiLyricsAlignerService.cs) + [`align_server.py`](../src/Plastinka.Host/Scripts/align_server.py))
 When a track only has **line-synced LRC** or **plain unsynced text** (very common for Russian, German, indie, and new releases), Plastinka optionally runs a **100% local, zero-cloud CTC Forced Aligner**:
 
 - **Model:** Quantized **Meta MMS-300M INT8 ONNX** (`mms-300m-1130-forced-aligner`), supporting **1,100+ languages** via `uroman` universal Latin transliteration. Runs on any CPU via `onnxruntime` (no NVIDIA GPU required).
@@ -130,6 +130,9 @@ When a track only has **line-synced LRC** or **plain unsynced text** (very commo
   - Compares aligned line anchors against any available LRC reference using **Median Absolute Deviation (`MAD`)** — if `MAD > 1250 ms`, the drifted fallback is safely discarded instead of corrupting sync.
 - **Permanent Cache (`v13_ai_`):** Keyed by `trackKey + videoId`, so every aligned track loads in **`0 ms`** forever on repeat plays.
 
+> [!WARNING]
+> **CPU & Memory Impact During Active Alignment:** Running local CTC acoustic inference on CPU spikes utilization to **~40–80% CPU** and allocates **~400–600 MB RAM** for ~3–15 seconds per brand-new track that requires alignment. Once cached, repeat playback incurs **0% AI overhead**. The aligner worker is completely optional and only runs when `.plastinka/aligner/` is installed.
+
 ---
 
 ## 5. Performance, Memory & Power Engineering
@@ -139,7 +142,7 @@ When a track only has **line-synced LRC** or **plain unsynced text** (very commo
 | **Idle / Silence Sleep** | Canvas loops deregister `requestAnimationFrame` automatically once spectral energy decays to `< 0.004`. |
 | **On-Demand Settings WebView** | Closing or hiding the Settings window immediately disposes its `CoreWebView2` instance, reclaiming **~120–180 MB RAM** while keeping the desktop wallpaper untouched. |
 | **V8 Heap Ceiling** | Surface WebView2 launches with `--js-flags=--max-old-space-size=96` and disables unused Chromium features (`Translate`, `MediaRouter`, `OptimizationHints`). |
-| **Fullscreen Auto-Pause** | [`SystemMonitorService.cs`](../src/AuraDesk.Host/Services/SystemMonitorService.cs) checks `SHQueryUserNotificationState` and foreground window bounds to suspend rendering during games or fullscreen video. |
+| **Fullscreen Auto-Pause** | [`SystemMonitorService.cs`](../src/Plastinka.Host/Services/SystemMonitorService.cs) checks `SHQueryUserNotificationState` and foreground window bounds to suspend rendering during games or fullscreen video. |
 | **Canvas Scaling** | Ambient/bloom shaders render on scaled offscreen buffers (`0.36×`–`0.5×`) with GPU bilinear compositing — crisp visuals at a fraction of pixel fill-rate. |
 
 ---
@@ -164,4 +167,4 @@ Plastinka/
 - **Zero telemetry, zero accounts, zero cloud API keys.**
 - **Audio never leaves your machine:** WASAPI / ScreenCaptureKit PCM buffers stay in local RAM and are never recorded or uploaded.
 - **Loopback-only local server:** The browser bridge binds exclusively to `127.0.0.1:47821` (unreachable from LAN or Internet).
-- **Auditable local AI:** The alignment daemon [`src/AuraDesk.Host/Scripts/align_server.py`](../src/AuraDesk.Host/Scripts/align_server.py) is plain, readable Python running standard `onnxruntime` weights — no obfuscated binaries, no outbound tracking.
+- **Auditable local AI:** The alignment daemon [`src/Plastinka.Host/Scripts/align_server.py`](../src/Plastinka.Host/Scripts/align_server.py) is plain, readable Python running standard `onnxruntime` weights — no obfuscated binaries, no outbound tracking.

@@ -21,7 +21,7 @@ function refresh() {
     } else {
       dot.classList.remove('ok');
       status.textContent = 'Живые обои не запущены';
-      port.textContent = 'Запусти AuraDesk.exe';
+      port.textContent = 'Запусти Plastinka.exe';
     }
 
     if (res.lastTrack && res.lastTrack.title) {

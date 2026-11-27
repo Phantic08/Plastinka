@@ -1,4 +1,4 @@
-namespace AuraDesk.Host.Native;
+namespace Plastinka.Host.Native;
 
 public sealed class GlobalHotkeyWindow : NativeWindow, IDisposable
 {

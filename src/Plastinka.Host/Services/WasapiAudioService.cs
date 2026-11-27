@@ -5,7 +5,7 @@ using NAudio.CoreAudioApi;
 using NAudio.Dsp;
 using NAudio.Wave;
 
-namespace AuraDesk.Host.Services;
+namespace Plastinka.Host.Services;
 
 /// <summary>
 /// Ultra-low-latency, self-healing WASAPI Loopback audio analyzer:

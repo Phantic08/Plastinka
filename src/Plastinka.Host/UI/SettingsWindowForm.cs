@@ -1,10 +1,10 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using AuraDesk.Host.Models;
+using Plastinka.Host.Models;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-namespace AuraDesk.Host.UI;
+namespace Plastinka.Host.UI;
 
 /// <summary>
 /// Compact, hide-to-tray Control & Settings window (460x660) rendered via WebView2 with native dark titlebar.
@@ -74,8 +74,8 @@ public sealed class SettingsWindowForm : Form
             try { DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int)); } catch { }
             try
             {
-                AuraDesk.Host.Native.Win32Interop.SendMessage(Handle, AuraDesk.Host.Native.Win32Interop.WM_SETICON, AuraDesk.Host.Native.Win32Interop.ICON_SMALL, _smallIcon.Handle);
-                AuraDesk.Host.Native.Win32Interop.SendMessage(Handle, AuraDesk.Host.Native.Win32Interop.WM_SETICON, AuraDesk.Host.Native.Win32Interop.ICON_BIG, _bigIcon.Handle);
+                Plastinka.Host.Native.Win32Interop.SendMessage(Handle, Plastinka.Host.Native.Win32Interop.WM_SETICON, Plastinka.Host.Native.Win32Interop.ICON_SMALL, _smallIcon.Handle);
+                Plastinka.Host.Native.Win32Interop.SendMessage(Handle, Plastinka.Host.Native.Win32Interop.WM_SETICON, Plastinka.Host.Native.Win32Interop.ICON_BIG, _bigIcon.Handle);
             }
             catch { }
         };
@@ -124,10 +124,10 @@ public sealed class SettingsWindowForm : Form
             else
             {
                 core.SetVirtualHostNameToFolderMapping(
-                    "auradesk.local",
+                    "plastinka.local",
                     _uiDistPath,
                     CoreWebView2HostResourceAccessKind.Allow);
-                core.Navigate("https://auradesk.local/index.html" + query);
+                core.Navigate("https://plastinka.local/index.html" + query);
             }
 
             _webViewReady = true;

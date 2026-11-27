@@ -37,13 +37,13 @@ jobs:
 
       - name: Publish Single-File Plastinka.exe
         run: |
-          dotnet publish src/AuraDesk.Host/AuraDesk.Host.csproj `
+          dotnet publish src/Plastinka.Host/Plastinka.Host.csproj `
             -c Release -r win-x64 --no-self-contained `
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
             -p:DebugType=None -p:DebugSymbols=false `
             -o release-win
 
-      - name: Package Windows Portable ZIP
+      - name: Package Windows Portable & Browser Extension ZIPs
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/Plastinka-Windows | Out-Null
@@ -51,14 +51,17 @@ jobs:
           Copy-Item -Recurse browser-extension dist/Plastinka-Windows/browser-extension
           Copy-Item README.md, README.ru.md, LICENSE dist/Plastinka-Windows/
           Compress-Archive -Path dist/Plastinka-Windows/* -DestinationPath Plastinka-Windows-x64.zip -Force
+          Compress-Archive -Path browser-extension/* -DestinationPath Plastinka-Browser-Extension.zip -Force
 
       - uses: actions/upload-artifact@v4
         with:
           name: Plastinka-Windows-x64
-          path: Plastinka-Windows-x64.zip
+          path: |
+            Plastinka-Windows-x64.zip
+            Plastinka-Browser-Extension.zip
 
   build-macos:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -77,7 +80,8 @@ jobs:
           chmod +x scripts/build-mac.sh
           ./scripts/build-mac.sh
           cp -R browser-extension dist/browser-extension
-          cd dist && zip -r ../Plastinka-macOS-arm64.zip Plastinka.app browser-extension
+          cp README.md README.ru.md LICENSE dist/
+          cd dist && zip -r ../Plastinka-macOS-arm64.zip Plastinka.app browser-extension README.md README.ru.md LICENSE
 
       - uses: actions/upload-artifact@v4
         with:
@@ -85,15 +89,30 @@ jobs:
           path: Plastinka-macOS-arm64.zip
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: always() && startsWith(github.ref, 'refs/tags/v') && (needs.build-windows.result == 'success' || needs.build-macos.result == 'success')
     needs: [build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          merge-multiple: true
+
+      - name: Verify ZIP archives
+        run: ls -lh artifacts/
+
       - uses: softprops/action-gh-release@v2
         with:
-          files: |
-            artifacts/Plastinka-Windows-x64/Plastinka-Windows-x64.zip
-            artifacts/Plastinka-macOS-arm64/Plastinka-macOS-arm64.zip
+          name: Plastinka ${{ github.ref_name }}
+          generate_release_notes: true
+          body: |
+            ## Ready-to-Install Archives / Готовые архивы для установки
+
+            | Platform / Платформа | Archive / Архив | How to install / Установка |
+            | :--- | :--- | :--- |
+            | **Windows 10 / 11 (x64)** | `Plastinka-Windows-x64.zip` | Unzip anywhere & run `Plastinka.exe` *(includes `browser-extension/`)* |
+            | **macOS 13+ (Apple Silicon)** | `Plastinka-macOS-arm64.zip` | Unzip & move `Plastinka.app` to Applications *(includes `browser-extension/`)* |
+            | **Chrome / Edge / Yandex / Brave** | `Plastinka-Browser-Extension.zip` | Unzip → `chrome://extensions` → Developer mode → Load unpacked |
+
+            > **Note on Local AI Alignment:** First-time offline AI word alignment (`Meta MMS-300M INT8`) briefly loads CPU (~40–80%) and RAM (~400–600 MB) for ~3–15 seconds per new track, then caches word timings permanently (`0 ms` / `0%` AI load on replays). It is completely optional.
+          files: artifacts/*.zip

@@ -1,12 +1,12 @@
 using System.Diagnostics;
 using System.Text.Json;
-using AuraDesk.Host.Models;
-using AuraDesk.Host.Native;
-using AuraDesk.Host.Services;
+using Plastinka.Host.Models;
+using Plastinka.Host.Native;
+using Plastinka.Host.Services;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Win32;
 
-namespace AuraDesk.Host.UI;
+namespace Plastinka.Host.UI;
 
 /// <summary>
 /// Central multi-monitor coordinator, compact hide-to-tray settings window owner,

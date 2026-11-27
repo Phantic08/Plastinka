@@ -453,7 +453,7 @@ final class PlastinkaMacApp: NSObject, NSApplicationDelegate, WKScriptMessageHan
     }
 
     private func broadcastRaw(_ raw: String) {
-        guard let data = try? JSONSerialization.data(withJSONObject: raw),
+        guard let data = try? JSONSerialization.data(withJSONObject: raw, options: .fragmentsAllowed),
               let quoted = String(data: data, encoding: .utf8) else { return }
         let js = "window.__plastinkaDispatch && window.__plastinkaDispatch(\(quoted));"
         for wv in webViews { wv.evaluateJavaScript(js, completionHandler: nil) }

@@ -6,9 +6,9 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
-using AuraDesk.Host.Models;
+using Plastinka.Host.Models;
 
-namespace AuraDesk.Host.Services;
+namespace Plastinka.Host.Services;
 
 /// <summary>
 /// LyricsService v3 — Rebuilt from scratch for rock-solid accuracy:
@@ -1375,7 +1375,7 @@ public sealed class LyricsService
 
     private async Task<LyricsPayloadDto?> TryYouTubeCaptionsAsync(string trackKey, string title, string artist)
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), "AuraDesk_Subs_" + Guid.NewGuid().ToString("N")[..8]);
+        var tempDir = Path.Combine(Path.GetTempPath(), "Plastinka_Subs_" + Guid.NewGuid().ToString("N")[..8]);
         try
         {
             Directory.CreateDirectory(tempDir);

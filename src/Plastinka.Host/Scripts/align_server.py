@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AuraDesk Local AI Forced Aligner Service v2
+Plastinka Local AI Forced Aligner Service v2
 - Uses Meta MMS-300M-1130 INT8 ONNX (~340MB, 1130+ languages, zero PyTorch bloat)
 - PROGRESSIVE STREAMING alignment (`/align_stream` NDJSON):
   Aligns chunks sequentially starting from the current playback position so the

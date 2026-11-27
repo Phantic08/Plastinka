@@ -45,8 +45,11 @@ flowchart LR
 
 1. **Listens to whatever is already playing** — YouTube Music, Spotify, Yandex Music, SoundCloud, Telegram, VLC, or local MP3/FLAC files. No login or account needed.
 2. **Reacts to every kick and vocal in `16 ms`** — reads your system audio stream directly and splits it into 24 live frequency bands driving vinyl thumps, shockwaves, and edge lights.
-3. **Highlights lyrics word by word** — pulls millisecond karaoke timings automatically; if a song only has line-level or plain text, a **100% local offline AI model** aligns every word on your CPU and caches it permanently (`0 ms` next time).
+3. **Highlights lyrics word by word** — pulls millisecond karaoke timings automatically; if a song only has line-level or plain text, an optional **100% local offline AI model** aligns every word on your CPU and caches it permanently (`0 ms` next time).
 4. **Stays completely out of your way** — mounts strictly behind desktop icons, supports drag-and-drop widget editing, lives in the tray, and auto-pauses when you launch a fullscreen game or movie.
+
+> [!NOTE]
+> **About Local AI System Load:** Because the AI word aligner (`Meta MMS-300M INT8`) runs completely locally on your CPU with zero cloud servers, aligning a **brand-new track** without karaoke timings temporarily uses **~40–80% CPU and ~400–600 MB RAM for 3–15 seconds**. Every subsequent replay loads straight from disk cache (`0 ms`, **0% AI load**). On weak laptops or during gaming, AI alignment is completely optional — online karaoke databases (Kugou, QQ, NetEase, LRCLIB) work with virtually zero CPU usage.
 
 ---
 
@@ -72,15 +75,23 @@ flowchart LR
 
 ---
 
-## Quick Start
+## Quick Start & Downloads
+
+Grab the ready-to-install ZIP archive for your platform from [**GitHub Releases**](https://github.com/Phantic08/Plastinka/releases/latest):
+
+| Platform | ZIP Archive | Contents |
+| :--- | :--- | :--- |
+| **Windows 10 / 11 (x64)** | [`Plastinka-Windows-x64.zip`](https://github.com/Phantic08/Plastinka/releases/latest) | Standalone `Plastinka.exe` + `browser-extension/` |
+| **macOS 13+ (Apple Silicon)** | [`Plastinka-macOS-arm64.zip`](https://github.com/Phantic08/Plastinka/releases/latest) | Native `Plastinka.app` + `browser-extension/` |
+| **Browser Bridge (Optional)** | [`Plastinka-Browser-Extension.zip`](https://github.com/Phantic08/Plastinka/releases/latest) | Unpacked MV3 extension for Chrome / Edge / Yandex / Brave |
 
 ### Windows 10 / 11
-1. Download **`Plastinka-Windows-x64.zip`** from [Releases](https://github.com/Phantic08/Plastinka/releases) and unzip anywhere.
+1. Download **`Plastinka-Windows-x64.zip`** from [Releases](https://github.com/Phantic08/Plastinka/releases/latest) and unzip anywhere.
 2. Run **`Plastinka.exe`** — it mounts cleanly behind your desktop icons and appears in the taskbar & system tray.
 3. Press **`Ctrl + Shift + A`** anytime to open Settings, or pick any of the 8 built-in themes.
 
 ### macOS 13+ (Apple Silicon)
-1. Download **`Plastinka-macOS-arm64.zip`** from [Releases](https://github.com/Phantic08/Plastinka/releases) (built automatically via GitHub Actions).
+1. Download **`Plastinka-macOS-arm64.zip`** from [Releases](https://github.com/Phantic08/Plastinka/releases/latest).
 2. Move **`Plastinka.app`** to Applications and open it from the menu bar (`◉ Plastinka`).
 3. Grant Screen Recording permission once so native **ScreenCaptureKit** can drive beat visuals (no BlackHole or virtual drivers needed).
 
@@ -111,7 +122,7 @@ Gives exact millisecond timestamps, `videoId`, instant cover art, and fallback l
 - **Zero-Reconciliation Audio Pipeline:** Shared-mode **WASAPI Loopback** (`NAudio`) on Windows and **ScreenCaptureKit** on macOS compute 24 logarithmic FFT bands (`35 Hz–14 kHz`) + spectral bass-flux kick onset, pushing flat ASCII packets (`S|bass|beat|...|b0..b23`) directly into mutable `useRef` slots that wake sleeping 60 FPS Canvas loops only while audio is active (0% idle GPU/CPU).
 - **Monotonic Phase-Locked Clock (PLL):** Browser bridge (`127.0.0.1:47821`) reads DOM `<video>`/`<audio>` `currentTime` directly; `usePlaybackClock.ts` eliminates jitter via gentle `±14%` rate gliding (never jumping backwards over word boundaries) and instant snapping on seeks (`> 900 ms`).
 - **5-Tier Lyrics + Local Meta MMS-300M INT8 ONNX Forced Aligner:** Queries Kugou KRC (`-150 ms` vocal-attack calibration) → QQ Music QRC → NetEase YRC/LRC → LRCLIB → Browser page text. Missing word timings are computed locally on CPU via CTC Viterbi forced alignment (`uroman` across 1,100+ languages) using **Mode A** windowed LRC refinement (`±1.5s`) and **Mode B** plain-text alignment with a `MAD > 1250 ms` Drift Sanity Guard — then cached permanently (`v13_ai_...`) for `0 ms` instant replays.
-- **Privacy & Security:** 100% local execution, loopback-only bridge (`127.0.0.1`), audio PCM buffers never leave RAM, on-demand Settings WebView disposal reclaims ~150 MB RAM on hide, and the full Python aligner source is auditable right in [`src/AuraDesk.Host/Scripts/align_server.py`](src/AuraDesk.Host/Scripts/align_server.py).
+- **Privacy & Security:** 100% local execution, loopback-only bridge (`127.0.0.1`), audio PCM buffers never leave RAM, on-demand Settings WebView disposal reclaims ~150 MB RAM on hide, and the full Python aligner source is auditable right in [`src/Plastinka.Host/Scripts/align_server.py`](src/Plastinka.Host/Scripts/align_server.py).
 
 👉 **Full engineering breakdown, diagrams & data layout:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 

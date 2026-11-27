@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace AuraDesk.Host.Models;
+namespace Plastinka.Host.Models;
 
 public sealed class HostEnvelope
 {

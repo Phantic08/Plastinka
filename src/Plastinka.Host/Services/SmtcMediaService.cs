@@ -1,11 +1,11 @@
 using System.Text.RegularExpressions;
-using AuraDesk.Host.Models;
-using AuraDesk.Host.Native;
+using Plastinka.Host.Models;
+using Plastinka.Host.Native;
 using Windows.Media;
 using Windows.Media.Control;
 using Windows.Storage.Streams;
 
-namespace AuraDesk.Host.Services;
+namespace Plastinka.Host.Services;
 
 /// <summary>
 /// Zero-lag Universal Windows SMTC engine:

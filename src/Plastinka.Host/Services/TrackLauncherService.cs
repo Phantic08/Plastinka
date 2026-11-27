@@ -2,9 +2,9 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using AuraDesk.Host.Models;
+using Plastinka.Host.Models;
 
-namespace AuraDesk.Host.Services;
+namespace Plastinka.Host.Services;
 
 /// <summary>
 /// Handles YouTube / YT Music search and direct audio stream resolution via yt-dlp,
@@ -265,7 +265,7 @@ public sealed class TrackLauncherService
 
             var url = $"https://wttr.in/{query}?format=j1";
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.UserAgent.ParseAdd("AuraDesk/1.0");
+            req.Headers.UserAgent.ParseAdd("Plastinka/1.0");
             using var resp = await Http.SendAsync(req);
             if (!resp.IsSuccessStatusCode) return null;
 

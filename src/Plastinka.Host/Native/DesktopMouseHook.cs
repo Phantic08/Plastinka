@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
-namespace AuraDesk.Host.Native;
+namespace Plastinka.Host.Native;
 
 public readonly record struct DesktopMouseEvent(
     string Kind, // "move" | "down" | "up" | "wheel"

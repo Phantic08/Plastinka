@@ -3,9 +3,9 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
-using AuraDesk.Host.Models;
+using Plastinka.Host.Models;
 
-namespace AuraDesk.Host.Services;
+namespace Plastinka.Host.Services;
 
 /// <summary>
 /// Localhost HTTP proxy + Browser Extension Bridge (fixed port 47821 with fallback):

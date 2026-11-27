@@ -1,8 +1,8 @@
 using System.Runtime.InteropServices;
-using AuraDesk.Host.Models;
-using AuraDesk.Host.Native;
+using Plastinka.Host.Models;
+using Plastinka.Host.Native;
 
-namespace AuraDesk.Host.Services;
+namespace Plastinka.Host.Services;
 
 /// <summary>
 /// Samples CPU & RAM utilization and detects fullscreen games/apps for 0% GPU/CPU Auto-Pause mode.
@@ -107,7 +107,7 @@ public sealed class SystemMonitorService : IDisposable
         var fg = Win32Interop.GetForegroundWindow();
         if (fg == IntPtr.Zero || !Win32Interop.IsWindowVisible(fg)) return false;
 
-        // Never pause when user is interacting with AuraDesk itself or Windows Desktop/Shell/Overlays
+        // Never pause when user is interacting with Plastinka itself or Windows Desktop/Shell/Overlays
         Win32Interop.GetWindowThreadProcessId(fg, out uint pid);
         if (pid == (uint)Environment.ProcessId) return false;
 

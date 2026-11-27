@@ -47,7 +47,7 @@ flowchart LR
 
 ## 1. Слой живых обоев и движок Windows 11 24H2/25H2
 
-Посадить аппаратно-ускоренное окно Chromium (`WebView2`) ровно **между статическими обоями и иконками рабочего стола** так, чтобы не сломать выделение рамкой, `Win + D`, жесты тачпада и виртуальные рабочие столы — одна из самых капризных задач Win32. В [`DesktopWallpaperManager.cs`](../src/AuraDesk.Host/Native/DesktopWallpaperManager.cs) реализована поддержка обеих архитектур Windows:
+Посадить аппаратно-ускоренное окно Chromium (`WebView2`) ровно **между статическими обоями и иконками рабочего стола** так, чтобы не сломать выделение рамкой, `Win + D`, жесты тачпада и виртуальные рабочие столы — одна из самых капризных задач Win32. В [`DesktopWallpaperManager.cs`](../src/Plastinka.Host/Native/DesktopWallpaperManager.cs) реализована поддержка обеих архитектур Windows:
 
 ### Двойная схема монтирования
 1. **Классическая Windows 10 / 11 (до 23H2):**
@@ -59,7 +59,7 @@ flowchart LR
 
 ### Кликабельные виджеты без перехвата иконок
 - Поверхность обоев работает с флагами `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, поэтому клики по рабочему столу не крадут фокус и не мешают выделению ярлыков.
-- [`DesktopMouseHook.cs`](../src/AuraDesk.Host/Native/DesktopMouseHook.cs) через лёгкий хук `WH_MOUSE_LL` пробрасывает наведение и клики в виджеты (Play/Pause на пластинке, перемотка, клик по строке текста) **только когда курсор находится над пустой областью рабочего стола** — события над иконками и окнами никогда не поглощаются.
+- [`DesktopMouseHook.cs`](../src/Plastinka.Host/Native/DesktopMouseHook.cs) через лёгкий хук `WH_MOUSE_LL` пробрасывает наведение и клики в виджеты (Play/Pause на пластинке, перемотка, клик по строке текста) **только когда курсор находится над пустой областью рабочего стола** — события над иконками и окнами никогда не поглощаются.
 - **Безопасный режим редактирования (`SetEditMode`):** при входе в перетаскивание виджетов поверхность временно открепляется в интерактивный слой; при выходе (`Готово`) выполняется чистый перемонтаж позади `SHELLDLL_DefView` (`SyncSurfacesToMonitors`), чтобы DComp на Windows 11 25H2 никогда не терял иконки.
 - **Защита от `Win + D` и свайпа тремя пальцами:** `WndProc` блокирует `WM_SYSCOMMAND / SC_MINIMIZE`, а фоновый watchdog (450 мс) моментально восстанавливает видимость при смене виртуальных столов.
 
@@ -71,7 +71,7 @@ flowchart LR
 ## 2. Аудио-DSP без задержек (`16 мс`)
 
 ### Захват системного звука
-- **Windows ([`WasapiAudioService.cs`](../src/AuraDesk.Host/Services/WasapiAudioService.cs)):** `WasapiLoopbackCapture` (NAudio, shared mode) снимает микс прямо с выходного аудиоустройства Windows. Работает с любыми источниками звука (браузеры, Spotify, Telegram, игры, локальные FLAC/MP3) без установки виртуальных аудиокабелей.
+- **Windows ([`WasapiAudioService.cs`](../src/Plastinka.Host/Services/WasapiAudioService.cs)):** `WasapiLoopbackCapture` (NAudio, shared mode) снимает микс прямо с выходного аудиоустройства Windows. Работает с любыми источниками звука (браузеры, Spotify, Telegram, игры, локальные FLAC/MP3) без установки виртуальных аудиокабелей.
 - **macOS 13+ ([`AudioBridge.swift`](../src/Plastinka.Mac/Sources/PlastinkaMac/AudioBridge.swift)):** нативный **ScreenCaptureKit** (`SCStream` в аудио-режиме) захватывает системный звук без сторонних драйверов вроде BlackHole.
 
 ### Спектральный анализ и детектор кика (бита)
@@ -95,8 +95,8 @@ flowchart LR
 Стандартный Windows SMTC обновляет позицию трека из браузеров рывками (раз в 1–5 секунд), из-за чего текст «плавает». В Plastinka используется гибридный конвейер:
 
 1. **Расширение браузера MV3 (`browser-extension/` → `127.0.0.1:47821`):**
-   - [`content.js`](../browser-extension/content.js) читает `currentTime`, `playbackRate`, `videoId`, обложку и текст прямо из `<video>` / `<audio>` на **YouTube Music, YouTube, Яндекс Музыке и Spotify Web**, отправляя их на локальный HTTP-мост ([`LocalAudioProxyServer.cs`](../src/AuraDesk.Host/Services/LocalAudioProxyServer.cs)).
-2. **Windows SMTC ([`SmtcMediaService.cs`](../src/AuraDesk.Host/Services/SmtcMediaService.cs)):**
+   - [`content.js`](../browser-extension/content.js) читает `currentTime`, `playbackRate`, `videoId`, обложку и текст прямо из `<video>` / `<audio>` на **YouTube Music, YouTube, Яндекс Музыке и Spotify Web**, отправляя их на локальный HTTP-мост ([`LocalAudioProxyServer.cs`](../src/Plastinka.Host/Services/LocalAudioProxyServer.cs)).
+2. **Windows SMTC ([`SmtcMediaService.cs`](../src/Plastinka.Host/Services/SmtcMediaService.cs)):**
    - Автоматически подхватывает десктопные плееры (Spotify Desktop, VLC, AIMP, Telegram и др.) и мгновенно перехватывает управление, когда вкладка браузера на паузе или заиграло другое приложение.
 
 ### Монотонные фазово-замкнутые часы ([`usePlaybackClock.ts`](../src/ui/src/utils/usePlaybackClock.ts))
@@ -108,7 +108,7 @@ flowchart LR
 
 ## 4. 5-уровневый движок текстов и локальный AI-выравниватель (ONNX)
 
-### Каскад источников текста ([`LyricsService.cs`](../src/AuraDesk.Host/Services/LyricsService.cs))
+### Каскад источников текста ([`LyricsService.cs`](../src/Plastinka.Host/Services/LyricsService.cs))
 При старте трека движок последовательно ищет максимально точные таймкоды (и кэширует их навсегда в `.plastinka/lyrics_cache/`):
 
 1. **Kugou Music (KRC)** — нативная пословная караоке-разметка с откалиброванным упреждением вокальной атаки **`-150 мс`** (слово подсвечивается в момент начала пения, а не с опозданием).
@@ -117,7 +117,7 @@ flowchart LR
 4. **LRCLIB** — открытая база синхронизированных LRC и обычных текстов.
 5. **Текст со страницы браузера** — резервный захват текста с вкладки YouTube Music / Яндекс Музыки.
 
-### Локальный офлайн AI-выравниватель ([`AiLyricsAlignerService.cs`](../src/AuraDesk.Host/Services/AiLyricsAlignerService.cs) + [`align_server.py`](../src/AuraDesk.Host/Scripts/align_server.py))
+### Локальный офлайн AI-выравниватель ([`AiLyricsAlignerService.cs`](../src/Plastinka.Host/Services/AiLyricsAlignerService.cs) + [`align_server.py`](../src/Plastinka.Host/Scripts/align_server.py))
 Если для трека нашлись только **построчные LRC** или **обычный текст без таймкодов** (типично для русских, немецких и свежих релизов), Plastinka запускает локальный **CTC Forced Aligner**:
 
 - **Модель:** квантованная **Meta MMS-300M INT8 ONNX** (`mms-300m-1130-forced-aligner`) с поддержкой **1100+ языков** через универсальную латинизацию `uroman`. Работает на обычном CPU через `onnxruntime` (видеокарта не нужна).
@@ -130,6 +130,9 @@ flowchart LR
   - Защита **Drift Sanity Guard** проверяет медианное абсолютное отклонение (`MAD`) от опорного LRC — при `MAD > 1250 мс` уплывший результат отбрасывается вместо поломки синхронизации.
 - **Вечный кэш (`v13_ai_`):** привязан к паре `trackKey + videoId`, поэтому при каждом повторном прослушивании пословные таймкоды загружаются за **`0 мс`**.
 
+> [!WARNING]
+> **Нагрузка на процессор и ОЗУ во время работы ИИ:** во время локального CTC-инференса на CPU загрузка процессора кратковременно поднимается до **~40–80%**, а потребление памяти — до **~400–600 МБ** на 3–15 секунд (только для нового трека без пословных таймкодов). После сохранения в кэш повторные запуски тратят **0% ресурсов ИИ**. Модуль выравнивания полностью опционален и работает только при наличии `.plastinka/aligner/`.
+
 ---
 
 ## 5. Оптимизация памяти, GPU и энергопотребления
@@ -139,7 +142,7 @@ flowchart LR
 | **Сон в тишине** | Canvas-циклы автоматически останавливают `requestAnimationFrame`, когда энергия спектра падает ниже `0.004`. |
 | **Выгрузка окна Настроек** | При закрытии/сворачивании в трей экземпляр `CoreWebView2` окна настроек полностью уничтожается, мгновенно освобождая **~120–180 МБ RAM**, пока обои продолжают работать. |
 | **Лимит кучи V8** | WebView2 запускается с `--js-flags=--max-old-space-size=96` и отключёнными лишними модулями Chromium (`Translate`, `MediaRouter`, `OptimizationHints`). |
-| **Автопауза в играх** | [`SystemMonitorService.cs`](../src/AuraDesk.Host/Services/SystemMonitorService.cs) отслеживает `SHQueryUserNotificationState` и полноэкранные окна, ставя рендер на паузу в играх и видео. |
+| **Автопауза в играх** | [`SystemMonitorService.cs`](../src/Plastinka.Host/Services/SystemMonitorService.cs) отслеживает `SHQueryUserNotificationState` и полноэкранные окна, ставя рендер на паузу в играх и видео. |
 | **Масштаб буфера эффектов** | Мягкие фоновые/краевые эффекты рендерятся в буфер `0.36×`–`0.5×` с аппаратным билинейным апскейлом на GPU. |
 
 ---
@@ -164,4 +167,4 @@ Plastinka/
 - **Никакой телеметрии, аккаунтов и облачных API-ключей.**
 - **Звук никогда не покидает компьютер:** буферы WASAPI / ScreenCaptureKit живут только в оперативной памяти для FFT-расчёта.
 - **Мост слушает только `127.0.0.1:47821`:** сервер расширения недоступен из локальной сети и интернета.
-- **Прозрачный открытый AI:** весь код выравнивателя лежит в открытом файле [`src/AuraDesk.Host/Scripts/align_server.py`](../src/AuraDesk.Host/Scripts/align_server.py) и использует стандартный `onnxruntime` без обфускации и скрытых бинарников.
+- **Прозрачный открытый AI:** весь код выравнивателя лежит в открытом файле [`src/Plastinka.Host/Scripts/align_server.py`](../src/Plastinka.Host/Scripts/align_server.py) и использует стандартный `onnxruntime` без обфускации и скрытых бинарников.

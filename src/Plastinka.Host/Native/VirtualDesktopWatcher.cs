@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
-namespace AuraDesk.Host.Native;
+namespace Plastinka.Host.Native;
 
 /// <summary>
 /// Detects Windows 10/11 Virtual Desktop switches (Win+Ctrl+Left/Right, Win+Tab) using both

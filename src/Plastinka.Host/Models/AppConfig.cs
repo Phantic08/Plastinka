@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace AuraDesk.Host.Models;
+namespace Plastinka.Host.Models;
 
 public sealed class AppConfig
 {

@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace AuraDesk.Host.Native;
+namespace Plastinka.Host.Native;
 
 internal static class Win32Interop
 {

@@ -152,7 +152,7 @@ export const App: React.FC = () => {
     const dto: MediaState = {
       hasMedia: true,
       source: 'builtin',
-      sessionId: 'auradesk-builtin',
+      sessionId: 'plastinka-builtin',
       appName: 'Встроенный плеер',
       rawTitle: track.title,
       title: track.title,

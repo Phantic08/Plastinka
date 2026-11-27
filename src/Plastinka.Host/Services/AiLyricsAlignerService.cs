@@ -2,12 +2,12 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using AuraDesk.Host.Models;
+using Plastinka.Host.Models;
 
-namespace AuraDesk.Host.Services;
+namespace Plastinka.Host.Services;
 
 /// <summary>
-/// Manages the local ONNX MMS-300M-1130 Forced Aligner microservice inside `.auradesk\aligner\`:
+/// Manages the local ONNX MMS-300M-1130 Forced Aligner microservice inside `.plastinka\aligner\`:
 /// - Auto-starts hidden Python HTTP server on demand, cleanly kills it on app exit
 /// - Permanently caches AI-aligned word-by-word JSON (`v11_ai_<hash>.json`) for 0ms instant future plays
 /// - Uses exact browser `videoId` for YouTube/YT Music, or WASAPI acoustic offset lock for Spotify/Yandex
@@ -55,7 +55,7 @@ public sealed class AiLyricsAlignerService : IDisposable
         try
         {
             var asm = typeof(AiLyricsAlignerService).Assembly;
-            using var stream = asm.GetManifestResourceStream("AuraDesk.Host.Scripts.align_server.py");
+            using var stream = asm.GetManifestResourceStream("Plastinka.Host.Scripts.align_server.py");
             if (stream is null) return;
             Directory.CreateDirectory(_alignerDir);
             using var reader = new StreamReader(stream, Encoding.UTF8);

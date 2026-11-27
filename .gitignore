@@ -1,6 +1,6 @@
 # Runtime portable data (user config, listening history, caches, AI model, WebView2 profile)
 .plastinka/
-.auradesk/
+.plastinka/
 .dotnet_tmp/
 
 # Build outputs

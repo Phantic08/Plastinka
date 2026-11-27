@@ -1,4 +1,4 @@
-namespace AuraDesk.Host.Native;
+namespace Plastinka.Host.Native;
 
 /// <summary>
 /// Attaches a borderless window behind Windows desktop icons across Windows 10,

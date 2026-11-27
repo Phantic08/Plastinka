@@ -12,8 +12,8 @@
     <AssemblyName>Plastinka</AssemblyName>
     <Product>Plastinka</Product>
     <Description>Plastinka — Live Music Desktop Wallpaper &amp; AI Word-Synced Lyrics</Description>
-    <RootNamespace>AuraDesk.Host</RootNamespace>
-    <ApplicationIcon>Assets\AuraDesk.ico</ApplicationIcon>
+    <RootNamespace>Plastinka.Host</RootNamespace>
+    <ApplicationIcon>Assets\Plastinka.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
   </PropertyGroup>
 
@@ -23,10 +23,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Assets\AuraDesk.ico" LogicalName="AuraDesk.Assets.AuraDesk.ico" />
-    <EmbeddedResource Include="Scripts\align_server.py" LogicalName="AuraDesk.Host.Scripts.align_server.py" />
+    <EmbeddedResource Include="Assets\Plastinka.ico" LogicalName="Plastinka.Assets.Plastinka.ico" />
+    <EmbeddedResource Include="Scripts\align_server.py" LogicalName="Plastinka.Host.Scripts.align_server.py" />
     <EmbeddedResource Include="..\ui\dist\**\*.*" Condition="Exists('..\ui\dist\index.html')">
-      <LogicalName>AuraDesk.UiDist.%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
+      <LogicalName>Plastinka.UiDist.%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
 

@@ -1,12 +1,12 @@
 using System.Reflection;
 using System.Security.Cryptography;
-using AuraDesk.Host.UI;
+using Plastinka.Host.UI;
 
-namespace AuraDesk.Host;
+namespace Plastinka.Host;
 
 internal static class Program
 {
-    private static readonly string LogPath = AuraDesk.Host.Services.AppPaths.ErrorLogPath;
+    private static readonly string LogPath = Plastinka.Host.Services.AppPaths.ErrorLogPath;
 
     public static void LogError(string context, Exception ex)
     {
@@ -23,7 +23,7 @@ internal static class Program
         try
         {
             var asm = Assembly.GetExecutingAssembly();
-            using var stream = asm.GetManifestResourceStream("AuraDesk.Assets.AuraDesk.ico");
+            using var stream = asm.GetManifestResourceStream("Plastinka.Assets.Plastinka.ico");
             if (stream is not null)
                 return new Icon(stream, new Size(preferredSize, preferredSize));
         }
@@ -47,7 +47,7 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        try { AuraDesk.Host.Native.Win32Interop.SetCurrentProcessExplicitAppUserModelID("Plastinka.Desktop.App"); } catch { }
+        try { Plastinka.Host.Native.Win32Interop.SetCurrentProcessExplicitAppUserModelID("Plastinka.Desktop.App"); } catch { }
 
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) => LogError("UIThreadException", e.Exception);
@@ -100,12 +100,12 @@ internal static class Program
     }
 
     /// <summary>
-    /// Supports both standalone single-file AuraDesk.exe (extracts embedded UI bundle into LocalAppData)
+    /// Supports both standalone single-file Plastinka.exe (extracts embedded UI bundle into LocalAppData)
     /// and local folder / dev builds cleanly.
     /// </summary>
     private static string ResolveOrExtractUiDistPath()
     {
-        const string prefix = "AuraDesk.UiDist.";
+        const string prefix = "Plastinka.UiDist.";
         var asm = Assembly.GetExecutingAssembly();
         var uiResNames = asm.GetManifestResourceNames()
             .Where(n => n.StartsWith(prefix, StringComparison.Ordinal))
@@ -122,7 +122,7 @@ internal static class Program
                 var ver = Convert.ToHexString(hashBytes)[..10].ToLowerInvariant();
 
                 var cacheDir = Path.Combine(
-                    AuraDesk.Host.Services.AppPaths.UiBundleDir,
+                    Plastinka.Host.Services.AppPaths.UiBundleDir,
                     ver);
 
                 if (!File.Exists(Path.Combine(cacheDir, "index.html")))

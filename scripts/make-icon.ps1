@@ -1,5 +1,5 @@
 param(
-    [string]$OutPath = "src\AuraDesk.Host\Assets\AuraDesk.ico"
+    [string]$OutPath = "src\Plastinka.Host\Assets\Plastinka.ico"
 )
 
 $ErrorActionPreference = "Stop"

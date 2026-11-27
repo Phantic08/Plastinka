@@ -1,9 +1,8 @@
-namespace AuraDesk.Host.Services;
+namespace Plastinka.Host.Services;
 
 /// <summary>
-/// Keeps ALL Plastinka data (config, lyrics cache, WebView2 profile, UI cache, aligner, logs)
-/// strictly portable in a `.plastinka` folder right next to Plastinka.exe,
-/// auto-migrating any legacy `.auradesk` folder seamlessly with zero data loss.
+/// Keeps ALL Plastinka runtime data (config, lyrics cache, WebView2 profile, UI cache, aligner, logs)
+/// strictly portable in a `.plastinka` folder right next to Plastinka.exe.
 /// </summary>
 public static class AppPaths
 {
@@ -26,21 +25,6 @@ public static class AppPaths
             if (!string.IsNullOrWhiteSpace(exeDir))
             {
                 var plastinkaData = Path.Combine(exeDir, ".plastinka");
-                var legacyData = Path.Combine(exeDir, ".auradesk");
-
-                if (!Directory.Exists(plastinkaData) && Directory.Exists(legacyData))
-                {
-                    try
-                    {
-                        Directory.Move(legacyData, plastinkaData);
-                    }
-                    catch
-                    {
-                        // If an existing handle is open on .auradesk, continue using it safely without losing data
-                        return legacyData;
-                    }
-                }
-
                 Directory.CreateDirectory(plastinkaData);
                 var probe = Path.Combine(plastinkaData, ".write_test");
                 File.WriteAllText(probe, "ok");

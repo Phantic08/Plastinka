@@ -16,10 +16,10 @@ Pop-Location
 Write-Host "[2/3] Publishing standalone Plastinka.exe..." -ForegroundColor Cyan
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
 $env:MSBUILDDISABLENODEREUSE = "1"
-$publishDir = Join-Path $Root "src\AuraDesk.Host\bin\Publish"
+$publishDir = Join-Path $Root "src\Plastinka.Host\bin\Publish"
 if (Test-Path $publishDir) { Remove-Item -Recurse -Force $publishDir }
 
-& $Dotnet publish (Join-Path $Root "src\AuraDesk.Host\AuraDesk.Host.csproj") `
+& $Dotnet publish (Join-Path $Root "src\Plastinka.Host\Plastinka.Host.csproj") `
     -c Release -r win-x64 --no-self-contained `
     -p:PublishSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `

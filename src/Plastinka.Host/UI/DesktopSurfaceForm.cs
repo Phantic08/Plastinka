@@ -1,11 +1,11 @@
 using System.Globalization;
 using System.Text.Json;
-using AuraDesk.Host.Models;
-using AuraDesk.Host.Native;
+using Plastinka.Host.Models;
+using Plastinka.Host.Native;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-namespace AuraDesk.Host.UI;
+namespace Plastinka.Host.UI;
 
 /// <summary>
 /// Full-monitor borderless WebView2 desktop surface immune to Win+D / 3-finger swipe minimization
@@ -167,10 +167,10 @@ public sealed class DesktopSurfaceForm : Form
             else
             {
                 core.SetVirtualHostNameToFolderMapping(
-                    "auradesk.local",
+                    "plastinka.local",
                     _uiDistPath,
                     CoreWebView2HostResourceAccessKind.Allow);
-                core.Navigate("https://auradesk.local/index.html" + query);
+                core.Navigate("https://plastinka.local/index.html" + query);
             }
 
             _webViewReady = true;

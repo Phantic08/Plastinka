@@ -1,7 +1,7 @@
 using System.Text.Json;
-using AuraDesk.Host.Models;
+using Plastinka.Host.Models;
 
-namespace AuraDesk.Host.Services;
+namespace Plastinka.Host.Services;
 
 public sealed class ConfigService
 {

@@ -1,6 +1,6 @@
 using Microsoft.Win32;
 
-namespace AuraDesk.Host.Services;
+namespace Plastinka.Host.Services;
 
 /// <summary>
 /// Reads the active Windows 10/11 system accent color from DWM registry keys
