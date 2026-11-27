@@ -1,0 +1,348 @@
+:root {
+  --accent: #ff6b35;
+  --accent-secondary: #ff4f79;
+  --accent-rgb: 255, 107, 53;
+  --glass-opacity: 0.84;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Space Grotesk', 'Inter', sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: #06070b;
+  color: #f4f6fb;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.aura-root {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/*
+ * ZERO-BLUR GPU-Optimized Neo-Analog Carbon Surfaces:
+ * Removing backdrop-filter over animating canvases eliminates Chromium's 60fps full-screen
+ * framebuffer blur pass — slashing GPU load by ~80% while looking crisper and cleaner!
+ */
+.glass-panel {
+  background: linear-gradient(158deg,
+      rgba(22, 25, 36, var(--glass-opacity)) 0%,
+      rgba(11, 13, 20, calc(var(--glass-opacity) + 0.08)) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  contain: layout style;
+}
+
+.glass-pill {
+  background: linear-gradient(150deg,
+      rgba(22, 25, 36, 0.88) 0%,
+      rgba(12, 14, 21, 0.92) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  contain: layout style;
+}
+
+input[type='range'].aura-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  outline: none;
+  cursor: pointer;
+}
+
+input[type='range'].aura-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid var(--accent);
+  cursor: pointer;
+}
+
+.aura-switch {
+  position: relative;
+  width: 38px;
+  height: 21px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+  flex-shrink: 0;
+}
+
+.aura-switch[data-checked='true'] {
+  background: rgba(var(--accent-rgb), 0.90);
+  border-color: rgba(var(--accent-rgb), 1);
+}
+
+.aura-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.aura-switch[data-checked='true'] .aura-switch-thumb {
+  transform: translateX(17px);
+}
+
+.aura-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.aura-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.aura-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+}
+
+.aura-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(var(--accent-rgb), 0.7);
+}
+
+@keyframes editorialEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.editorial-line-enter {
+  animation: editorialEnter 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes kineticFadeIn {
+  0% {
+    opacity: 0.25;
+  }
+
+  100% {
+    opacity: 1;
+  }
+}
+
+.kinetic-line-fade {
+  animation: kineticFadeIn 0.14s ease-out forwards;
+}
+
+@keyframes notePulse {
+
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+.note-pulse {
+  display: inline-block;
+  animation: notePulse 1.8s ease-in-out infinite;
+}
+
+@keyframes eqWave {
+
+  0%,
+  100% {
+    transform: scaleY(0.32);
+    opacity: 0.55;
+  }
+
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.eq-mini-bar {
+  width: 3px;
+  border-radius: 999px;
+  transform-origin: bottom center;
+  animation: eqWave 1.15s ease-in-out infinite;
+}
+
+@keyframes chatBubbleIn {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.chat-bubble-in {
+  animation: chatBubbleIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes typingBounce {
+
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.38;
+  }
+
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+.typing-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.85);
+  animation: typingBounce 1.25s ease-in-out infinite;
+}
+
+@keyframes codeCursorBlink {
+  0%, 48% {
+    opacity: 1;
+  }
+  52%, 100% {
+    opacity: 0.12;
+  }
+}
+
+.code-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1.08em;
+  vertical-align: -0.16em;
+  margin: 0 1px;
+  border-radius: 1px;
+  animation: codeCursorBlink 0.95s ease-in-out infinite;
+}
+
+/* Pure GPU-composited spinning vinyl animation — 0% CPU, never blanks out! */
+@keyframes vinylSpin {
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.vinyl-spin-layer {
+  animation: vinylSpin 3.6s linear infinite;
+  will-change: transform;
+}
+
+@keyframes slowSpin {
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.edit-widget-frame {
+  outline: 1.5px dashed rgba(var(--accent-rgb), 0.78);
+  outline-offset: 6px;
+  border-radius: 18px;
+  cursor: grab;
+}
+
+.edit-widget-frame:active {
+  cursor: grabbing;
+  outline-color: #ffffff;
+}
+
+.aura-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.05);
+  color: #f4f6fb;
+  border-radius: 10px;
+  padding: 7px 11px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.aura-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.aura-btn-accent {
+  background: rgba(var(--accent-rgb), 0.24);
+  border-color: rgba(var(--accent-rgb), 0.75);
+  color: #ffffff;
+}
+
+.aura-btn-accent:hover {
+  background: rgba(var(--accent-rgb), 0.36);
+}
+
+.icon-circle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.9);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.icon-circle-btn:hover {
+  background: rgba(var(--accent-rgb), 0.30);
+  border-color: rgba(var(--accent-rgb), 0.75);
+  color: #ffffff;
+}

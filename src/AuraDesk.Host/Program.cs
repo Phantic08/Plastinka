@@ -1,0 +1,170 @@
+using System.Reflection;
+using System.Security.Cryptography;
+using AuraDesk.Host.UI;
+
+namespace AuraDesk.Host;
+
+internal static class Program
+{
+    private static readonly string LogPath = AuraDesk.Host.Services.AppPaths.ErrorLogPath;
+
+    public static void LogError(string context, Exception ex)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
+            File.AppendAllText(LogPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {context}: {ex}\r\n\r\n");
+        }
+        catch { }
+    }
+
+    public static Icon LoadEmbeddedIcon(int preferredSize = 32)
+    {
+        try
+        {
+            var asm = Assembly.GetExecutingAssembly();
+            using var stream = asm.GetManifestResourceStream("AuraDesk.Assets.AuraDesk.ico");
+            if (stream is not null)
+                return new Icon(stream, new Size(preferredSize, preferredSize));
+        }
+        catch { }
+
+        try
+        {
+            var exePath = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(exePath) && File.Exists(exePath))
+            {
+                var extracted = Icon.ExtractAssociatedIcon(exePath);
+                if (extracted is not null)
+                    return extracted;
+            }
+        }
+        catch { }
+
+        return SystemIcons.Application;
+    }
+
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        try { AuraDesk.Host.Native.Win32Interop.SetCurrentProcessExplicitAppUserModelID("Plastinka.Desktop.App"); } catch { }
+
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => LogError("UIThreadException", e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            if (e.ExceptionObject is Exception ex) LogError("DomainUnhandledException", ex);
+        };
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            LogError("UnobservedTaskException", e.Exception);
+            e.SetObserved();
+        };
+
+        using var mutex = new Mutex(true, "Plastinka_SingleInstance_Mutex_v1", out bool createdNew);
+        if (!createdNew)
+        {
+            MessageBox.Show(
+                "Plastinka уже запущена в трее. Нажми по иконке в трее или Ctrl+Shift+A, чтобы открыть настройки.",
+                "Plastinka",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            return;
+        }
+
+        ApplicationConfiguration.Initialize();
+
+        string? devUrl = null;
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i].Equals("--dev", StringComparison.OrdinalIgnoreCase))
+            {
+                devUrl = (i + 1 < args.Length && args[i + 1].StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                    ? args[i + 1]
+                    : "http://localhost:5179";
+            }
+        }
+
+        var uiDistPath = devUrl is null ? ResolveOrExtractUiDistPath() : "";
+        if (devUrl is null && (string.IsNullOrEmpty(uiDistPath) || !Directory.Exists(uiDistPath)))
+        {
+            MessageBox.Show(
+                "Не найдены файлы интерфейса. Пересоберите проект скриптом scripts\\build.ps1.",
+                "Живые обои",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+            return;
+        }
+
+        Application.Run(new TrayApplicationContext(uiDistPath, devUrl));
+    }
+
+    /// <summary>
+    /// Supports both standalone single-file AuraDesk.exe (extracts embedded UI bundle into LocalAppData)
+    /// and local folder / dev builds cleanly.
+    /// </summary>
+    private static string ResolveOrExtractUiDistPath()
+    {
+        const string prefix = "AuraDesk.UiDist.";
+        var asm = Assembly.GetExecutingAssembly();
+        var uiResNames = asm.GetManifestResourceNames()
+            .Where(n => n.StartsWith(prefix, StringComparison.Ordinal))
+            .ToArray();
+
+        if (uiResNames.Length > 0)
+        {
+            try
+            {
+                // Version directory by manifest + binary timestamp so updates always refresh cleanly
+                var exePath = Environment.ProcessPath ?? "";
+                var stamp = File.Exists(exePath) ? File.GetLastWriteTimeUtc(exePath).Ticks.ToString("x") : "v1";
+                var hashBytes = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join("|", uiResNames) + "|" + stamp));
+                var ver = Convert.ToHexString(hashBytes)[..10].ToLowerInvariant();
+
+                var cacheDir = Path.Combine(
+                    AuraDesk.Host.Services.AppPaths.UiBundleDir,
+                    ver);
+
+                if (!File.Exists(Path.Combine(cacheDir, "index.html")))
+                {
+                    Directory.CreateDirectory(cacheDir);
+                    foreach (var resName in uiResNames)
+                    {
+                        var rel = resName[prefix.Length..];
+                        // EmbeddedResource logical name uses '.' or '\\' depending on SDK — normalize assets/ folder cleanly
+                        string outRel = rel.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
+                        var outPath = Path.Combine(cacheDir, outRel);
+                        Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
+                        using var src = asm.GetManifestResourceStream(resName);
+                        if (src is null) continue;
+                        using var dst = File.Create(outPath);
+                        src.CopyTo(dst);
+                    }
+                }
+
+                if (File.Exists(Path.Combine(cacheDir, "index.html")))
+                    return cacheDir;
+            }
+            catch (Exception ex)
+            {
+                LogError("ExtractEmbeddedUiDist", ex);
+            }
+        }
+
+        var baseDir = AppContext.BaseDirectory;
+        var candidates = new[]
+        {
+            Path.Combine(baseDir, "ui"),
+            Path.Combine(baseDir, "dist"),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "ui", "dist")),
+            Path.GetFullPath(Path.Combine(Environment.CurrentDirectory, "src", "ui", "dist"))
+        };
+
+        foreach (var c in candidates)
+        {
+            if (Directory.Exists(c) && File.Exists(Path.Combine(c, "index.html")))
+                return c;
+        }
+        return "";
+    }
+}

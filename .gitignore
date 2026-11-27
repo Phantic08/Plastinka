@@ -1,0 +1,29 @@
+# Runtime portable data (user config, listening history, caches, AI model, WebView2 profile)
+.plastinka/
+.auradesk/
+.dotnet_tmp/
+
+# Build outputs
+bin/
+obj/
+publish/
+src/**/bin/
+src/**/obj/
+src/ui/node_modules/
+src/ui/dist/
+src/Plastinka.Mac/.build/
+*.exe
+*.zip
+*.dmg
+*.app/
+*.log
+__pycache__/
+*.pyc
+*.tsbuildinfo
+
+# Internal scratch / IDE / OS junk
+GITHUB_PLAN.md
+.vs/
+.vscode/
+.DS_Store
+Thumbs.db
