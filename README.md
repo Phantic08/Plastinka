@@ -96,7 +96,7 @@ Grab the ready-to-install ZIP archive for your platform from [**GitHub Releases*
 3. Grant Screen Recording permission once so native **ScreenCaptureKit** can drive beat visuals (no BlackHole or virtual drivers needed).
 
 ### Browser Extension (Recommended)
-Gives exact millisecond timestamps, `videoId`, instant cover art, and fallback lyrics from **YouTube Music**, **YouTube**, **Yandex Music**, and **Spotify Web**:
+Gives **1 ms hardware audio clock**, **native master-locked synced lyrics directly from Spotify Web & Yandex Music (0% CPU)**, exact `videoId`, and instant cover art:
 1. Open `chrome://extensions` (or `browser://extensions` / `edge://extensions`).
 2. Enable **Developer mode** (top right).
 3. Click **Load unpacked** and select the `browser-extension/` folder.

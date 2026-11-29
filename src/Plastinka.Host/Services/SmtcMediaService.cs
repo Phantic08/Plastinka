@@ -27,7 +27,9 @@ public sealed class SmtcMediaService : IDisposable
     private string _lastTrackKey = "";
     private string _lastStatus = "";
     private double _lastRawPosMs = -1;
+    private double _lastTrackDurationMs = -1;
     private long _trackSwitchedUnixMs;
+    private long _trackStartedMonoMs;
     private long _lastObservedTimelineUpdMs;
     private double _anchorPosMs;
     private long _anchorMonoMs;
@@ -437,13 +439,35 @@ public sealed class SmtcMediaService : IDisposable
         var timeline = chosen.Session.GetTimelineProperties();
         var trackKey = $"{chosen.CleanArtist.ToLowerInvariant()}|{chosen.CleanTitle.ToLowerInvariant()}";
 
-        long nowUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        long nowMonoMs = Environment.TickCount64;
         bool isFirstEverTrack = string.IsNullOrEmpty(_lastTrackKey);
         bool trackChanged = trackKey != _lastTrackKey;
         bool statusChanged = chosen.Status != _lastStatus;
+        bool isSpotify = chosen.Id.Contains("spotify", StringComparison.OrdinalIgnoreCase);
 
         var durationMs = Math.Max(0, (timeline.EndTime - timeline.StartTime).TotalMilliseconds);
+
+        // Fix Spotify / SMTC race where MediaPropertiesChanged arrives BEFORE TimelineProperties updates:
+        // briefly re-read timeline so Track B NEVER inherits Track A's stale duration or frozen end-position!
+        if (trackChanged && !isFirstEverTrack &&
+            ((durationMs > 0 && _lastTrackDurationMs > 10_000 && Math.Abs(durationMs - _lastTrackDurationMs) < 90) || durationMs <= 0))
+        {
+            await Task.Delay(170);
+            try { timeline = chosen.Session.GetTimelineProperties(); } catch { }
+            var refreshedDur = Math.Max(0, (timeline.EndTime - timeline.StartTime).TotalMilliseconds);
+            if (_lastTrackDurationMs > 10_000 && Math.Abs(refreshedDur - _lastTrackDurationMs) < 90)
+            {
+                // Still stale from previous track -> pass 0 so LyricsService doesn't reject true matches on wrong duration!
+                durationMs = 0;
+            }
+            else
+            {
+                durationMs = refreshedDur;
+            }
+        }
+
+        long nowUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        long nowMonoMs = Environment.TickCount64;
+
         var rawPosMs = Math.Max(0, (timeline.Position - timeline.StartTime).TotalMilliseconds);
         var lastUpdUnix = timeline.LastUpdatedTime != DateTimeOffset.MinValue
             ? timeline.LastUpdatedTime.ToUnixTimeMilliseconds()
@@ -459,32 +483,51 @@ public sealed class SmtcMediaService : IDisposable
             if (ageMs > 0 && ageMs < 7_200_000)
                 smtcTruePosMs = rawPosMs + ageMs;
         }
+        // Compensate Spotify Desktop's systematic Windows SMTC audio-pipeline lag (~220ms behind speakers)
+        if (isSpotify && chosen.Status == "Playing" && smtcTruePosMs > 0)
+            smtcTruePosMs += 220.0;
         if (durationMs > 0) smtcTruePosMs = Math.Min(durationMs, smtcTruePosMs);
 
         if (trackChanged)
         {
-            // Only treat position as stale-from-previous-track if this is NOT startup AND rawPosMs literally equals previous track's frozen position!
-            bool frozenOldPos = !isFirstEverTrack && _lastRawPosMs > 5000 && Math.Abs(rawPosMs - _lastRawPosMs) < 1200;
-            // Guard against stale Chrome LastUpdatedTime from a previous paused track on track switch
+            // Only treat position as stale-from-previous-track if this is NOT startup AND rawPosMs equals previous song's position
+            // OR rawPosMs is near the end of the previous track when auto-advancing!
+            bool frozenOldPos = !isFirstEverTrack && _lastRawPosMs > 5000 &&
+                (Math.Abs(rawPosMs - _lastRawPosMs) < 1500 || (_lastTrackDurationMs > 15_000 && rawPosMs > _lastTrackDurationMs - 4000));
+            // Guard against stale LastUpdatedTime from previous track pushing start position into the middle of Song B
             double safeStartPos = smtcTruePosMs;
-            if (!isFirstEverTrack && lastUpdUnix > 0 && (nowUnixMs - lastUpdUnix) > 5000 && rawPosMs < 5000)
-                safeStartPos = rawPosMs;
+            if (!isFirstEverTrack && lastUpdUnix > 0 && (nowUnixMs - lastUpdUnix) > 4500 && rawPosMs < 5000)
+                safeStartPos = rawPosMs + (isSpotify && chosen.Status == "Playing" ? 260.0 : 120.0);
 
             _lastTrackKey = trackKey;
             _lastStatus = chosen.Status;
+            _lastTrackDurationMs = durationMs > 10_000 ? durationMs : _lastTrackDurationMs;
             _trackSwitchedUnixMs = nowUnixMs;
+            _trackStartedMonoMs = nowMonoMs;
             _cachedThumbUrl = "";
             _lastObservedTimelineUpdMs = lastUpdUnix;
 
-            _anchorPosMs = frozenOldPos ? 0 : safeStartPos;
+            double initLead = chosen.Status == "Playing" ? (isSpotify ? 260.0 : 120.0) : 0.0;
+            _anchorPosMs = frozenOldPos ? initLead : Math.Max(initLead, safeStartPos);
             _anchorMonoMs = nowMonoMs;
         }
         else if (freshTimelineEvent || (Math.Abs(rawPosMs - _lastRawPosMs) > 450 && rawPosMs >= 0))
         {
-            // Genuine seek, track reset to 0 after Chrome skip, or fresh player timeline tick
+            // CRITICAL FIX for Spotify Desktop: Spotify frequently emits a delayed `Position = 0` timeline event
+            // 0.5–3.0s AFTER the song already started playing! Never snap the running clock backwards to 0
+            // during the first 4.2s of playback — doing so shifts the ENTIRE track late from Line 1 to the end!
+            double curRunning = _anchorPosMs + (chosen.Status == "Playing" ? Math.Max(0, nowMonoMs - _anchorMonoMs) : 0);
+            bool spotifyLateZeroReset = isSpotify && chosen.Status == "Playing" && rawPosMs < 250 &&
+                (nowMonoMs - _trackStartedMonoMs) < 4200 && curRunning > 350 && curRunning < 4800;
+
             _lastObservedTimelineUpdMs = lastUpdUnix;
-            _anchorPosMs = smtcTruePosMs;
-            _anchorMonoMs = nowMonoMs;
+            if (durationMs > 10_000) _lastTrackDurationMs = durationMs;
+
+            if (!spotifyLateZeroReset)
+            {
+                _anchorPosMs = smtcTruePosMs;
+                _anchorMonoMs = nowMonoMs;
+            }
             _lastStatus = chosen.Status;
         }
         else if (statusChanged)
@@ -747,6 +790,11 @@ public sealed class SmtcMediaService : IDisposable
         artist = TopicSuffixRegex.Replace(artist, "").Trim();
         if (artist.EndsWith("VEVO", StringComparison.OrdinalIgnoreCase) && artist.Length > 5)
             artist = artist[..^4].Trim();
+        // Strip YouTube channel prefixes/suffixes like "Official Arctic Monkeys" or "Artist Official"
+        if (artist.StartsWith("Official ", StringComparison.OrdinalIgnoreCase) && artist.Length > 10)
+            artist = artist[9..].Trim();
+        if (artist.EndsWith(" Official", StringComparison.OrdinalIgnoreCase) && artist.Length > 10)
+            artist = artist[..^9].Trim();
 
         var lowerApp = appId.ToLowerInvariant();
         bool isBrowserOrYt = string.IsNullOrEmpty(lowerApp)

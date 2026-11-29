@@ -317,6 +317,9 @@ public sealed class BrowserMediaUpdateDto
     [JsonPropertyName("syncedLines")]
     public List<LyricsLineDto>? SyncedLines { get; set; }
 
+    [JsonPropertyName("syncedSource")]
+    public string SyncedSource { get; set; } = "";
+
     [JsonPropertyName("sentAtUnixMs")]
     public long SentAtUnixMs { get; set; }
 }

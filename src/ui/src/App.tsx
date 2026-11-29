@@ -417,21 +417,29 @@ export const App: React.FC = () => {
     updateConfig({ lyricsStyle: next });
   };
 
-  const activeTrackOffsetMs =
-    (media.trackKey ? config.trackOffsetsMs?.[media.trackKey] ?? 0 : 0) + (config.lyricsOffsetMs || 0);
+  const activeTrackPersonalOffsetMs = media.trackKey ? (config.trackOffsetsMs?.[media.trackKey] ?? 0) : 0;
+  const activeTrackOffsetMs = activeTrackPersonalOffsetMs + (config.lyricsOffsetMs || 0);
 
   const handleNudgeLyricsOffset = (deltaMs: number) => {
     if (media.trackKey) {
       const cur = config.trackOffsetsMs?.[media.trackKey] ?? 0;
+      const next = Math.max(-25000, Math.min(25000, cur + deltaMs));
       updateConfig({
         trackOffsetsMs: {
           ...(config.trackOffsetsMs ?? {}),
-          [media.trackKey]: cur + deltaMs,
+          [media.trackKey]: next,
         },
       });
     } else {
       updateConfig({ lyricsOffsetMs: (config.lyricsOffsetMs || 0) + deltaMs });
     }
+  };
+
+  const handleResetTrackOffset = () => {
+    if (!media.trackKey) return;
+    const copy = { ...(config.trackOffsetsMs ?? {}) };
+    delete copy[media.trackKey];
+    updateConfig({ trackOffsetsMs: copy });
   };
 
   const isPinnedCurrent = useMemo(
@@ -650,6 +658,9 @@ export const App: React.FC = () => {
               if (inHost) hostApi.selectSession(sid);
             }}
             onCycleLyrics={handleCycleLyrics}
+            trackOffsetMs={activeTrackPersonalOffsetMs}
+            onNudgeTrackOffset={handleNudgeLyricsOffset}
+            onResetTrackOffset={handleResetTrackOffset}
             onPinCurrent={handlePinCurrent}
             onOpenSearch={() => {
               if (!editMode && inHost) hostApi.setEditMode(true);

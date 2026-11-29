@@ -17,6 +17,34 @@
   let boundMedia = null;
   let inFlight = false;
 
+  // Live hardware audio clock & native synced lyrics forwarded from MAIN-world page-hook.js!
+  let hookedClock = null;
+  let nativeLyrics = null;
+  let lastTrackSigForNative = '';
+  let lastTrackSwitchedAt = 0;
+  let prevTrackDurMs = 0;
+
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window || !ev.data || typeof ev.data !== 'object') return;
+    if (ev.data.type === '__PLASTINKA_MEDIA_CLOCK__') {
+      hookedClock = {
+        positionMs: Number(ev.data.positionMs) || 0,
+        durationMs: Number(ev.data.durationMs) || 0,
+        paused: Boolean(ev.data.paused),
+        playbackRate: Number(ev.data.playbackRate) || 1.0,
+        ts: Number(ev.data.ts) || Date.now()
+      };
+    } else if (ev.data.type === '__PLASTINKA_NATIVE_LYRICS__' && Array.isArray(ev.data.lines) && ev.data.lines.length >= 3) {
+      nativeLyrics = {
+        source: String(ev.data.source || 'Плеер (родные)'),
+        lines: ev.data.lines,
+        ts: Number(ev.data.ts) || Date.now(),
+        trackSig: lastTrackSigForNative
+      };
+      pushState(true);
+    }
+  });
+
   // Edge-locked sub-second clock for integer-second DOM counters (Spotify Web, Yandex Music, YT fallback):
   // Captures the EXACT millisecond when "1:23" flips to "1:24" so position glides smoothly at 1ms precision!
   let textClockTrackSig = '';
@@ -262,6 +290,12 @@
       durationMs = media.duration * 1000;
       status = media.paused ? 'Paused' : 'Playing';
       playbackRate = media.playbackRate || 1.0;
+    } else if (hookedClock && hookedClock.durationMs > 1000 && Date.now() - hookedClock.ts < 3500) {
+      const elapsed = hookedClock.paused ? 0 : Math.max(0, Date.now() - hookedClock.ts) * hookedClock.playbackRate;
+      positionMs = Math.min(hookedClock.durationMs, hookedClock.positionMs + elapsed);
+      durationMs = hookedClock.durationMs;
+      status = hookedClock.paused ? 'Paused' : 'Playing';
+      playbackRate = hookedClock.playbackRate;
     } else {
       const curEl = document.querySelector('[class*="Timecode_root_start"], .progress__left');
       const durEl = document.querySelector('[class*="Timecode_root_end"], .progress__right');
@@ -315,8 +349,20 @@
     const status = label.includes('pause') || label.includes('пауза') ? 'Playing' : 'Paused';
 
     const rawSecMs = parseTimeText(posEl?.textContent);
-    const durationMs = parseTimeText(durEl?.textContent);
-    const positionMs = updateEdgeLockedTextClock(`${title}|${artist}`, rawSecMs, status === 'Playing');
+    let durationMs = parseTimeText(durEl?.textContent);
+    let positionMs = updateEdgeLockedTextClock(`${title}|${artist}`, rawSecMs, status === 'Playing');
+    let playbackRate = 1.0;
+
+    // Prefer exact 1ms hardware <audio> clock captured by page-hook.js over laggy integer-second DOM label!
+    if (hookedClock && hookedClock.durationMs > 1000 && Date.now() - hookedClock.ts < 3500) {
+      const elapsed = hookedClock.paused ? 0 : Math.max(0, Date.now() - hookedClock.ts) * hookedClock.playbackRate;
+      positionMs = Math.min(hookedClock.durationMs, hookedClock.positionMs + elapsed);
+      durationMs = hookedClock.durationMs;
+      playbackRate = hookedClock.playbackRate;
+    } else if (status === 'Playing') {
+      // Spotify Web integer DOM label systematically lags real audio output by ~280ms
+      positionMs += 280;
+    }
 
     let pageLyrics = '';
     const lines = document.querySelectorAll('[data-testid="lyrics-line"]');
@@ -335,7 +381,7 @@
       status,
       positionMs,
       durationMs,
-      playbackRate: 1.0,
+      playbackRate,
       pageLyrics,
     };
   }
@@ -431,8 +477,34 @@
     if (!state || !state.title || isPlaceholderTitle(state.title)) return;
 
     const now = Date.now();
+    const curTrackSig = `${state.title}|${state.artist}`;
+    if (curTrackSig !== lastTrackSigForNative) {
+      // Guard against stale previous-track duration/position on the first 250ms of a track change!
+      if (prevTrackDurMs > 10000 && Math.abs(state.durationMs - prevTrackDurMs) < 90 && state.positionMs > 10000) {
+        return;
+      }
+      if (state.durationMs > 10000) prevTrackDurMs = state.durationMs;
+      lastTrackSigForNative = curTrackSig;
+      lastTrackSwitchedAt = now;
+      // Only keep native lyrics if they were fetched right as this new track loaded (<2.5s ago)
+      if (nativeLyrics && now - nativeLyrics.ts > 2500) {
+        nativeLyrics = null;
+      }
+    }
+
+    if (nativeLyrics && nativeLyrics.lines.length >= 3) {
+      const freshForCurrentTrack =
+        nativeLyrics.trackSig === curTrackSig ||
+        Math.abs(nativeLyrics.ts - lastTrackSwitchedAt) < 4000;
+      if (freshForCurrentTrack) {
+        state.syncedLines = nativeLyrics.lines;
+        state.syncedSource = nativeLyrics.source;
+      }
+    }
+
     const minInterval = state.status === 'Playing' ? 220 : 800;
-    const key = `${state.title}|${state.artist}|${state.status}|${state.playbackRate}|${state.pageLyrics.length}`;
+    const syncedCount = state.syncedLines ? state.syncedLines.length : 0;
+    const key = `${state.title}|${state.artist}|${state.status}|${state.playbackRate}|${state.pageLyrics.length}|${syncedCount}`;
     if (!force && key === lastSentKey && now - lastSentAt < minInterval) return;
 
     lastSentKey = key;

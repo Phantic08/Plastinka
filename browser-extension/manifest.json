@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Plastinka — Music Bridge",
-  "version": "1.1.0",
-  "description": "Streams millisecond-accurate playback time, album cover, and track info from YouTube Music, YouTube, Yandex Music, and Spotify Web to Plastinka live desktop.",
+  "version": "1.2.0",
+  "description": "Streams millisecond-accurate hardware playback time, native player synced lyrics, and album cover from YouTube Music, YouTube, Yandex Music, and Spotify Web to Plastinka.",
   "host_permissions": [
     "http://127.0.0.1/*"
   ],
@@ -20,6 +20,20 @@
     }
   },
   "content_scripts": [
+    {
+      "matches": [
+        "https://music.youtube.com/*",
+        "https://www.youtube.com/*",
+        "https://music.yandex.ru/*",
+        "https://music.yandex.com/*",
+        "https://open.spotify.com/*"
+      ],
+      "js": [
+        "page-hook.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
     {
       "matches": [
         "https://music.youtube.com/*",

@@ -30,6 +30,9 @@ interface FloatingPlayerProps {
   onControl: (action: string, posMs?: number) => void;
   onSelectSession: (sessionId: string) => void;
   onCycleLyrics: () => void;
+  trackOffsetMs?: number;
+  onNudgeTrackOffset?: (deltaMs: number) => void;
+  onResetTrackOffset?: () => void;
   onPinCurrent: () => void;
   onOpenSearch: () => void;
   onOpenCustomizer: () => void;
@@ -48,6 +51,9 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
   onControl,
   onSelectSession,
   onCycleLyrics,
+  trackOffsetMs = 0,
+  onNudgeTrackOffset,
+  onResetTrackOffset,
   onPinCurrent,
   onOpenSearch,
   onOpenCustomizer,
@@ -360,14 +366,81 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
         </button>
       </div>
 
-      {/* Bottom quick lyrics cycle + volume */}
-      <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+      {/* Bottom quick lyrics cycle + per-track instant sync nudge + volume */}
+      <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
         <button onClick={onCycleLyrics} className="aura-btn" style={{ padding: '4px 10px', fontSize: 11 }}>
           <MessageSquareQuote size={12} color={accentHex} />
           <span>
             Текст: {lyricsStyle === 'editorial' ? 'Карточка' : lyricsStyle === 'kinetic' ? 'Крупно' : lyricsStyle === 'karaoke' ? 'Караоке' : lyricsStyle === 'chat' ? 'Мессенджер' : lyricsStyle === 'code' ? 'Код' : 'Скрыт'}
           </span>
         </button>
+
+        {media.hasMedia && lyricsStyle !== 'off' && onNudgeTrackOffset && media.source !== 'builtin' && (
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 2,
+              padding: '2px 4px',
+              borderRadius: 9,
+              background: 'rgba(255,255,255,0.06)',
+              border: `1px solid ${trackOffsetMs !== 0 ? `rgba(${accentRgb}, 0.45)` : 'rgba(255,255,255,0.08)'}`,
+            }}
+          >
+            <button
+              title="Текст позже (-0.2с для этого трека)"
+              onClick={() => onNudgeTrackOffset(-200)}
+              style={{
+                width: 20,
+                height: 20,
+                borderRadius: 6,
+                border: 'none',
+                background: 'transparent',
+                color: 'rgba(255,255,255,0.78)',
+                cursor: 'pointer',
+                fontSize: 13,
+                fontWeight: 700,
+                lineHeight: 1,
+              }}
+            >
+              −
+            </button>
+            <button
+              title={trackOffsetMs !== 0 ? 'Сбросить сдвиг этого трека (0с)' : 'Сдвиг текста только для этого трека (сохраняется навсегда)'}
+              onClick={() => trackOffsetMs !== 0 && onResetTrackOffset?.()}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                color: trackOffsetMs !== 0 ? accentHex : 'rgba(255,255,255,0.52)',
+                cursor: trackOffsetMs !== 0 ? 'pointer' : 'default',
+                fontSize: 10,
+                fontWeight: 700,
+                fontVariantNumeric: 'tabular-nums',
+                padding: '0 3px',
+              }}
+            >
+              {trackOffsetMs === 0 ? 'синхр' : `${trackOffsetMs > 0 ? '+' : ''}${(trackOffsetMs / 1000).toFixed(1)}с`}
+            </button>
+            <button
+              title="Текст раньше (+0.2с для этого трека)"
+              onClick={() => onNudgeTrackOffset(200)}
+              style={{
+                width: 20,
+                height: 20,
+                borderRadius: 6,
+                border: 'none',
+                background: 'transparent',
+                color: 'rgba(255,255,255,0.78)',
+                cursor: 'pointer',
+                fontSize: 13,
+                fontWeight: 700,
+                lineHeight: 1,
+              }}
+            >
+              +
+            </button>
+          </div>
+        )}
 
         {media.source === 'builtin' && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 1 }}>

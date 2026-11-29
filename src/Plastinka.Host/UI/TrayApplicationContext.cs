@@ -65,6 +65,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private string _browserLyricsTrackKey = "";
     private string _browserPageLyrics = "";
     private List<LyricsLineDto>? _browserSyncedLines;
+    private string _browserSyncedSource = "";
     private string _browserVideoId = "";
     private string _browserVideoTrackKey = "";
     private CancellationTokenSource? _aiAlignCts;
@@ -562,7 +563,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             Sessions = _smtc.CurrentState.Sessions
         };
 
-        // Capture any official lyrics sent from the browser page (e.g. YouTube Music / Yandex / Spotify tab)
+        // Capture any official lyrics sent from the browser page (e.g. Spotify / Yandex / YouTube Music native sync!)
         bool gotFreshPageLyrics = false;
         if (!string.IsNullOrWhiteSpace(b.PageLyrics) || (b.SyncedLines is { Count: >= 3 }))
         {
@@ -573,6 +574,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                 _browserLyricsTrackKey = trackKey;
                 _browserPageLyrics = b.PageLyrics ?? "";
                 _browserSyncedLines = b.SyncedLines;
+                _browserSyncedSource = b.SyncedSource ?? "";
                 gotFreshPageLyrics = true;
             }
         }
@@ -581,6 +583,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             _browserLyricsTrackKey = trackKey;
             _browserPageLyrics = "";
             _browserSyncedLines = null;
+            _browserSyncedSource = "";
         }
 
         // Guard against frozen/integer-second browser counters snapping the smooth JS clock backwards!
@@ -629,15 +632,123 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
         else if (gotFreshPageLyrics)
         {
-            // If external DB missed (or only had plain text while browser tab has synced lyrics), upgrade immediately!
+            // Native master-locked synced lyrics from Spotify Web / Yandex Music / YouTube just arrived!
+            // Upgrade missing/line-only lyrics immediately, OR lock word-level karaoke (Apple/QQ) to the native master offset (0% CPU)!
             var pageFallback = BuildBrowserLyricsFallback(trackKey, media.DurationMs);
-            if (pageFallback is not null &&
-                (_lastLyrics is null || !_lastLyrics.Found || (!_lastLyrics.Synced && pageFallback.Synced)))
+            if (pageFallback is not null)
             {
-                _lastLyrics = pageFallback;
-                BroadcastAll("lyrics", pageFallback);
+                var reconciled = ReconcileWithNativeBrowserSync(_lastLyrics, pageFallback);
+                if (reconciled is not null)
+                {
+                    _lastLyrics = reconciled;
+                    BroadcastAll("lyrics", reconciled);
+                }
             }
         }
+    }
+
+    private static string CompactNormLine(string s)
+    {
+        var sb = new System.Text.StringBuilder(24);
+        foreach (var ch in s)
+        {
+            if (char.IsLetterOrDigit(ch))
+            {
+                sb.Append(char.ToLowerInvariant(ch));
+                if (sb.Length >= 20) break;
+            }
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Zero-CPU Master Lock:
+    /// - If native player synced lyrics (Spotify/Yandex) exist and current track only has line-synced or plain text,
+    ///   prefer the player's own exact master timestamps!
+    /// - If current track has word-by-word karaoke (Apple/QQ/Kugou), measure the median offset vs native player lines
+    ///   and auto-shift the word-by-word timestamps onto the exact playing master!
+    /// </summary>
+    private static LyricsPayloadDto? ReconcileWithNativeBrowserSync(LyricsPayloadDto? current, LyricsPayloadDto nativeBrowser)
+    {
+        if (current is null || !current.Found)
+            return nativeBrowser;
+
+        if (!nativeBrowser.Synced || nativeBrowser.Lines.Count < 3)
+            return !current.Synced && !string.IsNullOrWhiteSpace(nativeBrowser.PlainLyrics) ? nativeBrowser : null;
+
+        bool isNativeMaster = nativeBrowser.Source.Contains("родные", StringComparison.OrdinalIgnoreCase);
+
+        if (!current.Synced)
+            return nativeBrowser;
+
+        if (!current.HasWordTiming)
+            return isNativeMaster ? nativeBrowser : null;
+
+        // Current HAS word-by-word timing (Apple/QQ/Kugou/AI) -> check if it needs a constant master intro-shift!
+        if (!isNativeMaster || current.Lines.Count < 4)
+            return null;
+
+        var nativeByKey = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var nl in nativeBrowser.Lines)
+        {
+            var k = CompactNormLine(nl.Text);
+            if (k.Length >= 6 && !nativeByKey.ContainsKey(k))
+                nativeByKey[k] = nl.TimeMs;
+        }
+
+        var deltas = new List<double>();
+        foreach (var cl in current.Lines)
+        {
+            var k = CompactNormLine(cl.Text);
+            if (k.Length >= 6 && nativeByKey.TryGetValue(k, out var nativeMs))
+            {
+                double d = nativeMs - cl.TimeMs;
+                if (Math.Abs(d) <= 15_000)
+                    deltas.Add(d);
+            }
+        }
+
+        if (deltas.Count < 3)
+            return null;
+
+        deltas.Sort();
+        double median = deltas[deltas.Count / 2];
+        var absDev = deltas.Select(d => Math.Abs(d - median)).OrderBy(v => v).ToList();
+        double mad = absDev[absDev.Count / 2];
+
+        // Consistent constant master shift (MAD <= 450ms) and significant enough (>= 160ms) -> shift word karaoke onto master!
+        if (mad <= 450.0 && Math.Abs(median) >= 160.0)
+        {
+            var shiftedLines = new List<LyricsLineDto>(current.Lines.Count);
+            foreach (var ln in current.Lines)
+            {
+                var sw = ln.Words.Select(w => new LyricsWordDto
+                {
+                    TimeMs = Math.Max(0, w.TimeMs + median),
+                    EndMs = Math.Max(0, w.EndMs + median),
+                    Text = w.Text
+                }).ToList();
+                shiftedLines.Add(new LyricsLineDto
+                {
+                    TimeMs = Math.Max(0, ln.TimeMs + median),
+                    EndMs = Math.Max(0, ln.EndMs + median),
+                    Text = ln.Text,
+                    Words = sw
+                });
+            }
+            return new LyricsPayloadDto
+            {
+                TrackKey = current.TrackKey,
+                Found = true,
+                Synced = true,
+                HasWordTiming = true,
+                Source = $"{current.Source} · авто-сдвиг {(median >= 0 ? "+" : "")}{Math.Round(median / 1000.0, 1)}с",
+                Lines = shiftedLines,
+                PlainLyrics = current.PlainLyrics
+            };
+        }
+
+        return null;
     }
 
     private LyricsPayloadDto? BuildBrowserLyricsFallback(string trackKey, double durationMs)
@@ -667,12 +778,14 @@ public sealed class TrayApplicationContext : ApplicationContext
                     Words = words
                 });
             }
+            bool hasWords = _browserSyncedLines.Count(l => l.Words is { Count: > 1 }) >= _browserSyncedLines.Count / 2;
             return new LyricsPayloadDto
             {
                 TrackKey = trackKey,
                 Found = true,
                 Synced = true,
-                Source = "Браузер",
+                HasWordTiming = hasWords,
+                Source = string.IsNullOrWhiteSpace(_browserSyncedSource) ? "Браузер (родные)" : _browserSyncedSource,
                 Lines = lines,
                 PlainLyrics = string.Join("\n", lines.Select(l => l.Text))
             };
@@ -739,17 +852,22 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         if (trackKey == _lastLyricsTrackKey)
         {
-            // Fallback to official browser-page lyrics if external databases didn't find the song (or lacked sync)
+            // Reconcile against official browser-page synced lyrics (Spotify/Yandex native master lock, 0% CPU!)
             var browserFallback = BuildBrowserLyricsFallback(trackKey, durationSec * 1000.0);
-            if (browserFallback is not null && (!lyrics.Found || (!lyrics.Synced && browserFallback.Synced)))
-                lyrics = browserFallback;
+            if (browserFallback is not null)
+            {
+                var reconciled = ReconcileWithNativeBrowserSync(lyrics, browserFallback);
+                if (reconciled is not null)
+                    lyrics = reconciled;
+            }
 
             _lastLyrics = lyrics;
             BroadcastAll("lyrics", lyrics);
 
-            // Upgrade line-only OR plain-only tracks to millisecond word-by-word timing via local ONNX Forced Alignment!
-            // Skip starting AI while in fullscreen games/videos so laptop stays 100% responsive.
-            bool needsAiAlign = lyrics.Found && !lyrics.HasWordTiming &&
+            // Upgrade line-only OR plain-only tracks to millisecond word-by-word timing via local ONNX Forced Alignment
+            // ONLY when AI is enabled AND we don't already have exact native master-locked player lyrics!
+            bool isNativeMaster = lyrics.Source.Contains("родные", StringComparison.OrdinalIgnoreCase);
+            bool needsAiAlign = lyrics.Found && !lyrics.HasWordTiming && !isNativeMaster &&
                                 (lyrics.Lines.Count >= 3 || !string.IsNullOrWhiteSpace(lyrics.PlainLyrics));
             if (needsAiAlign && !_fullscreenPaused && _configService.Current.AiLyricsAlign && _aligner.IsAvailable)
             {

@@ -927,17 +927,54 @@ export const SettingsWindowApp: React.FC = () => {
                       </div>
                     )}
                     <ToggleRow
-                      label="Точная синхронизация по аудио (AI)"
-                      sub="Выравнивает слова по звуку трека локально и сохраняет в кэш"
+                      label="Локальный ИИ для пословной синхры"
+                      sub="Грузит CPU 3–15 сек на новый трек (потом 0% из кэша). Можно выключить."
                       checked={config.aiLyricsAlign !== false}
                       onToggle={() => updateConfig({ aiLyricsAlign: !(config.aiLyricsAlign !== false) })}
                     />
+                    {media.hasMedia && media.trackKey && (() => {
+                      const curTrackOff = config.trackOffsetsMs?.[media.trackKey] ?? 0;
+                      const nudge = (d: number) =>
+                        updateConfig({
+                          trackOffsetsMs: {
+                            ...(config.trackOffsetsMs ?? {}),
+                            [media.trackKey]: Math.max(-25000, Math.min(25000, curTrackOff + d)),
+                          },
+                        });
+                      const reset = () => {
+                        const copy = { ...(config.trackOffsetsMs ?? {}) };
+                        delete copy[media.trackKey];
+                        updateConfig({ trackOffsetsMs: copy });
+                      };
+                      return (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5, padding: '8px 9px', borderRadius: 10, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
+                            <span>Сдвиг для этого трека</span>
+                            <span style={{ color: curTrackOff !== 0 ? activeColor : 'rgba(255,255,255,0.6)', fontWeight: 700 }}>
+                              {curTrackOff >= 0 ? '+' : ''}{(curTrackOff / 1000).toFixed(2)} с
+                            </span>
+                          </div>
+                          <div style={{ display: 'grid', gridTemplateColumns: curTrackOff !== 0 ? '1fr 1fr 1fr 1fr auto' : '1fr 1fr 1fr 1fr', gap: 4 }}>
+                            <button className="aura-btn" style={{ padding: '5px 4px', fontSize: 10.5 }} onClick={() => nudge(-1000)}>−1с</button>
+                            <button className="aura-btn" style={{ padding: '5px 4px', fontSize: 10.5 }} onClick={() => nudge(-200)}>−0.2с</button>
+                            <button className="aura-btn" style={{ padding: '5px 4px', fontSize: 10.5 }} onClick={() => nudge(200)}>+0.2с</button>
+                            <button className="aura-btn" style={{ padding: '5px 4px', fontSize: 10.5 }} onClick={() => nudge(1000)}>+1с</button>
+                            {curTrackOff !== 0 && (
+                              <button className="aura-btn aura-btn-accent" style={{ padding: '5px 7px', fontSize: 10.5 }} onClick={reset}>0</button>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.45)' }}>
+                            Текст отстаёт → жми «+» · Спешит → жми «−» (запоминается навсегда)
+                          </div>
+                        </div>
+                      );
+                    })()}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
-                        <span>Сдвиг текста</span>
+                        <span>Общий сдвиг (все треки / Bluetooth)</span>
                         <span style={{ opacity: 0.65 }}>{config.lyricsOffsetMs >= 0 ? '+' : ''}{config.lyricsOffsetMs} мс</span>
                       </div>
-                      <input type="range" min={-3000} max={3000} step={100} value={config.lyricsOffsetMs} onChange={(e) => updateConfig({ lyricsOffsetMs: parseInt(e.target.value, 10) })} className="aura-slider" />
+                      <input type="range" min={-3000} max={3000} step={50} value={config.lyricsOffsetMs} onChange={(e) => updateConfig({ lyricsOffsetMs: parseInt(e.target.value, 10) })} className="aura-slider" />
                     </div>
                   </>
                 )}
