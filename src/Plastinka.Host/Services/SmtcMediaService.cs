@@ -407,7 +407,19 @@ public sealed class SmtcMediaService : IDisposable
             : default;
 
         if (chosen.Session is null)
-            chosen = candidates.Where(c => c.Status == "Playing" && !string.IsNullOrWhiteSpace(c.CleanTitle)).OrderByDescending(c => c.LastUpdated).FirstOrDefault();
+        {
+            // Prefer dedicated music players over long non-music browser videos (e.g. >20m YouTube/anime/shop tabs)
+            static bool IsDedicatedMusicApp(string id)
+            {
+                var l = id.ToLowerInvariant();
+                return l.Contains("spotify") || l.Contains("applemusic") || l.Contains("yandex") && l.Contains("music")
+                    || l.Contains("foobar") || l.Contains("aimp") || l.Contains("musicbee") || l.Contains("vlc");
+            }
+            var playingValid = candidates.Where(c => c.Status == "Playing" && !string.IsNullOrWhiteSpace(c.CleanTitle)).ToList();
+            chosen = playingValid.Where(c => IsDedicatedMusicApp(c.Id)).OrderByDescending(c => c.LastUpdated).FirstOrDefault();
+            if (chosen.Session is null)
+                chosen = playingValid.OrderByDescending(c => c.LastUpdated).FirstOrDefault();
+        }
         if (chosen.Session is null)
             chosen = candidates.FirstOrDefault(c => c.Status == "Playing");
         if (chosen.Session is null && !string.IsNullOrEmpty(systemCurrentId))
@@ -490,14 +502,26 @@ public sealed class SmtcMediaService : IDisposable
 
         if (trackChanged)
         {
-            // Only treat position as stale-from-previous-track if this is NOT startup AND rawPosMs equals previous song's position
-            // OR rawPosMs is near the end of the previous track when auto-advancing!
-            bool frozenOldPos = !isFirstEverTrack && _lastRawPosMs > 5000 &&
-                (Math.Abs(rawPosMs - _lastRawPosMs) < 1500 || (_lastTrackDurationMs > 15_000 && rawPosMs > _lastTrackDurationMs - 4000));
-            // Guard against stale LastUpdatedTime from previous track pushing start position into the middle of Song B
-            double safeStartPos = smtcTruePosMs;
-            if (!isFirstEverTrack && lastUpdUnix > 0 && (nowUnixMs - lastUpdUnix) > 4500 && rawPosMs < 5000)
-                safeStartPos = rawPosMs + (isSpotify && chosen.Status == "Playing" ? 260.0 : 120.0);
+            // CRITICAL FIX FOR NEXT/PREV ACROSS ALL PLAYERS (Spotify, Chrome, Yandex, VLC, Telegram):
+            // Whenever switching from Track A to Track B (!isFirstEverTrack), a newly skipped song ALWAYS starts
+            // near 0:00 — NEVER at Track A's leftover 2:30 position! Only trust rawPosMs on track switch if it is
+            // a genuinely fresh near-start timeline event (< 6s); otherwise start cleanly at `initLead`!
+            double initLead = chosen.Status == "Playing" ? (isSpotify ? 240.0 : 120.0) : 0.0;
+            double safeStartPos;
+            if (isFirstEverTrack)
+            {
+                // App launched while a song was already mid-way -> honor real extrapolated position
+                safeStartPos = smtcTruePosMs;
+            }
+            else if (freshTimelineEvent && rawPosMs < 6000 && (lastUpdUnix <= 0 || (nowUnixMs - lastUpdUnix) < 4000))
+            {
+                safeStartPos = Math.Max(initLead, smtcTruePosMs);
+            }
+            else
+            {
+                // Track switch via Next/Prev/Auto-next while player hasn't reset Position yet -> NEVER jump to end of song!
+                safeStartPos = initLead;
+            }
 
             _lastTrackKey = trackKey;
             _lastStatus = chosen.Status;
@@ -507,23 +531,23 @@ public sealed class SmtcMediaService : IDisposable
             _cachedThumbUrl = "";
             _lastObservedTimelineUpdMs = lastUpdUnix;
 
-            double initLead = chosen.Status == "Playing" ? (isSpotify ? 260.0 : 120.0) : 0.0;
-            _anchorPosMs = frozenOldPos ? initLead : Math.Max(initLead, safeStartPos);
+            _anchorPosMs = safeStartPos;
             _anchorMonoMs = nowMonoMs;
         }
         else if (freshTimelineEvent || (Math.Abs(rawPosMs - _lastRawPosMs) > 450 && rawPosMs >= 0))
         {
-            // CRITICAL FIX for Spotify Desktop: Spotify frequently emits a delayed `Position = 0` timeline event
-            // 0.5–3.0s AFTER the song already started playing! Never snap the running clock backwards to 0
-            // during the first 4.2s of playback — doing so shifts the ENTIRE track late from Line 1 to the end!
+            // Guard against delayed post-switch `Position = 0` events (Spotify Desktop) AND stale previous-song
+            // position pings during the first 3.5s after pressing Next/Prev!
             double curRunning = _anchorPosMs + (chosen.Status == "Playing" ? Math.Max(0, nowMonoMs - _anchorMonoMs) : 0);
             bool spotifyLateZeroReset = isSpotify && chosen.Status == "Playing" && rawPosMs < 250 &&
                 (nowMonoMs - _trackStartedMonoMs) < 4200 && curRunning > 350 && curRunning < 4800;
+            bool stalePrevTrackJump = !isFirstEverTrack && (nowMonoMs - _trackStartedMonoMs) < 1600 &&
+                !freshTimelineEvent && rawPosMs > 12_000 && curRunning < 4000;
 
             _lastObservedTimelineUpdMs = lastUpdUnix;
             if (durationMs > 10_000) _lastTrackDurationMs = durationMs;
 
-            if (!spotifyLateZeroReset)
+            if (!spotifyLateZeroReset && !stalePrevTrackJump)
             {
                 _anchorPosMs = smtcTruePosMs;
                 _anchorMonoMs = nowMonoMs;
@@ -671,7 +695,7 @@ public sealed class SmtcMediaService : IDisposable
     }
 
     private static string BuildSignature(MediaStateDto next) =>
-        $"{next.HasMedia}|{next.SessionId}|{next.TrackKey}|{next.Status}|{next.ThumbnailDataUrl}|{next.IsShuffle}|{next.RepeatMode}|{next.Sessions.Count}";
+        $"{next.HasMedia}|{next.SessionId}|{next.TrackKey}|{next.Status}|{Math.Round(next.DurationMs / 1000.0)}|{next.ThumbnailDataUrl}|{next.IsShuffle}|{next.RepeatMode}|{next.Sessions.Count}";
 
     private static double EstimateCurrentPos(MediaStateDto s)
     {

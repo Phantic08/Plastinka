@@ -215,19 +215,26 @@ export const App: React.FC = () => {
         case 'monitors':
           setMonitors(payload as MonitorInfo[]);
           break;
-        case 'media':
-          setMedia(payload as MediaState);
+        case 'media': {
+          const nextM = payload as MediaState;
+          setMedia(nextM);
           setLoadingTrackId(null);
+          // Only drop stale lyrics from a DIFFERENT song — never wipe freshly arrived lyrics for nextM.trackKey!
+          setLyrics((prev) => (prev && nextM.trackKey && prev.trackKey && prev.trackKey !== nextM.trackKey ? null : prev));
           break;
+        }
         case 'spectrum':
           spectrumRef.current = payload as AudioSpectrum;
           audioWakeRef.current.forEach((fn) => fn());
           break;
-        case 'lyricsLoading':
-          setLyrics(null);
+        case 'lyricsLoading': {
+          const loadingKey = (payload as { trackKey?: string })?.trackKey ?? '';
+          // Never wipe already-loaded lyrics if they already match this exact trackKey!
+          setLyrics((prev) => (prev && loadingKey && prev.trackKey === loadingKey ? prev : null));
           setLyricsLoading(true);
           setLyricsAligning(false);
           break;
+        }
         case 'lyricsAligning':
           setLyricsAligning(Boolean((payload as { aligning?: boolean })?.aligning));
           break;

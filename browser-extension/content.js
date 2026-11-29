@@ -23,6 +23,7 @@
   let lastTrackSigForNative = '';
   let lastTrackSwitchedAt = 0;
   let prevTrackDurMs = 0;
+  let prevTrackPosMs = 0;
 
   window.addEventListener('message', (ev) => {
     if (ev.source !== window || !ev.data || typeof ev.data !== 'object') return;
@@ -421,20 +422,24 @@
         if (video) video.pause();
         break;
       case 'next': {
+        nativeLyrics = null;
+        hookedClock = null;
         const sel =
           site === 'ytmusic' ? 'ytmusic-player-bar .next-button' :
           site === 'youtube' ? '.ytp-next-button' :
           site === 'spotify' ? '[data-testid="control-button-skip-forward"]' :
-          '[class*="BaseSonataControlsDesktop_sonataButton"]:last-of-type, .player-controls__btn_next';
+          '[data-test-id="NEXT_TRACK_BUTTON"], button[aria-label*="Следующ"], button[aria-label*="Next"], [class*="BaseSonataControlsDesktop_sonataButton"]:last-of-type, .player-controls__btn_next';
         document.querySelector(sel)?.click();
         break;
       }
       case 'prev': {
+        nativeLyrics = null;
+        hookedClock = null;
         const sel =
           site === 'ytmusic' ? 'ytmusic-player-bar .previous-button' :
           site === 'youtube' ? '.ytp-prev-button' :
           site === 'spotify' ? '[data-testid="control-button-skip-back"]' :
-          '.player-controls__btn_prev';
+          '[data-test-id="PREVIOUS_TRACK_BUTTON"], button[aria-label*="Предыдущ"], button[aria-label*="Previous"], .player-controls__btn_prev';
         document.querySelector(sel)?.click();
         break;
       }
@@ -479,8 +484,10 @@
     const now = Date.now();
     const curTrackSig = `${state.title}|${state.artist}`;
     if (curTrackSig !== lastTrackSigForNative) {
-      // Guard against stale previous-track duration/position on the first 250ms of a track change!
-      if (prevTrackDurMs > 10000 && Math.abs(state.durationMs - prevTrackDurMs) < 90 && state.positionMs > 10000) {
+      // Guard against stale previous-track duration OR leftover 2:30 position on the first tick after Next/Prev!
+      const staleDur = prevTrackDurMs > 10000 && Math.abs(state.durationMs - prevTrackDurMs) < 90 && state.positionMs > 10000;
+      const staleCarryPos = prevTrackPosMs > 10000 && state.positionMs > 10000 && Math.abs(state.positionMs - prevTrackPosMs) < 2500;
+      if (staleDur || staleCarryPos) {
         return;
       }
       if (state.durationMs > 10000) prevTrackDurMs = state.durationMs;
@@ -491,6 +498,7 @@
         nativeLyrics = null;
       }
     }
+    prevTrackPosMs = state.positionMs;
 
     if (nativeLyrics && nativeLyrics.lines.length >= 3) {
       const freshForCurrentTrack =

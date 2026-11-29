@@ -40,14 +40,14 @@ export const LyricWords: React.FC<LyricWordsProps> = ({
   return (
     <>
       {line.words.map((w, i) => {
-        const wordDur = Math.max(65, w.endMs - w.timeMs);
-        const isFast = wordDur < 250;
-        const leadPos = positionMs + (isFast ? 75 : 55);
+        const wordDur = Math.max(55, w.endMs - w.timeMs);
+        const isFast = wordDur < 260;
+        const leadPos = positionMs + (isFast ? 95 : 65);
 
         if (wordMode === 'word') {
           const isStarted = leadPos >= w.timeMs;
-          const isActiveNow = isStarted && leadPos < w.endMs + 45;
-          const isPast = leadPos >= w.endMs + 45;
+          const isActiveNow = isStarted && leadPos < w.endMs + 40;
+          const isPast = leadPos >= w.endMs + 40;
 
           return (
             <span
@@ -57,7 +57,7 @@ export const LyricWords: React.FC<LyricWordsProps> = ({
                 color: isActiveNow
                   ? '#ffffff'
                   : isPast
-                    ? 'rgba(255, 255, 255, 0.90)'
+                    ? 'rgba(255, 255, 255, 0.92)'
                     : `rgba(255, 255, 255, ${dimAlpha})`,
                 opacity: isStarted ? 1 : 0.76,
                 textShadow: isActiveNow
@@ -65,7 +65,7 @@ export const LyricWords: React.FC<LyricWordsProps> = ({
                   : isPast
                     ? `0 0 ${Math.round(10 * glowStrength)}px rgba(${accentRgb}, 0.24), 0 2px 10px rgba(0,0,0,0.45)`
                     : 'none',
-                transition: 'color 0.11s ease-out, opacity 0.11s ease-out, text-shadow 0.14s ease-out',
+                transition: 'color 0.065s ease-out, opacity 0.065s ease-out, text-shadow 0.09s ease-out',
               }}
             >
               {w.text}
@@ -73,10 +73,10 @@ export const LyricWords: React.FC<LyricWordsProps> = ({
           );
         }
 
-        // Default 'smooth': liquid left-to-right gradient fill through each word
+        // Default 'smooth': liquid left-to-right gradient fill through each word (reaches crisp 100% cleanly on fast rap!)
         const progress = Math.max(0, Math.min(1, (leadPos - w.timeMs) / wordDur));
-        const isReached = progress >= 1;
-        const isSweeping = progress > 0 && progress < 1;
+        const isReached = progress >= 0.90;
+        const isSweeping = progress > 0 && !isReached;
 
         const pct = Math.round(progress * 100);
         const softEdge = Math.min(100, pct + (isFast ? 8 : 14));

@@ -69,6 +69,9 @@ public sealed class TrayApplicationContext : ApplicationContext
     private string _browserVideoId = "";
     private string _browserVideoTrackKey = "";
     private CancellationTokenSource? _aiAlignCts;
+    private long _lyricsFetchSeq;
+    private long _skipGraceUntilMonoMs;
+    private double _lastLyricsFetchedDurSec;
 
     private readonly System.Threading.Timer _weatherTimer;
     private readonly System.Windows.Forms.Timer _bootTimer;
@@ -465,17 +468,39 @@ public sealed class TrayApplicationContext : ApplicationContext
         _lastBroadcastMedia = media;
         BroadcastAll("media", media);
 
-        if (media.HasMedia && !string.IsNullOrWhiteSpace(media.TrackKey) && media.TrackKey != _lastLyricsTrackKey)
+        if (media.HasMedia && !string.IsNullOrWhiteSpace(media.TrackKey))
         {
-            _lastLyricsTrackKey = media.TrackKey;
-            _configService.RecordRecentTrack(
-                media.Title,
-                media.Artist,
-                "",
-                media.DurationMs / 1000.0,
-                media.AppName);
-            BroadcastAll("config", _configService.Current);
-            _ = FetchAndBroadcastLyricsAsync(media.TrackKey, media.Title, media.Artist, media.Album, media.DurationMs / 1000.0, bypassCache: false, originalRawTitle: media.RawTitle);
+            double durSec = media.DurationMs / 1000.0;
+            bool isNewTrack = media.TrackKey != _lastLyricsTrackKey;
+            bool recoveredRealDuration = !isNewTrack
+                && (_lastLyrics is null || !_lastLyrics.Found || !_lastLyrics.Synced)
+                && (_lastLyricsFetchedDurSec <= 10 || _lastLyricsFetchedDurSec > 1200)
+                && durSec is >= 15 and <= 900;
+
+            if (isNewTrack)
+            {
+                _lastLyricsTrackKey = media.TrackKey;
+                _lastLyricsFetchedDurSec = durSec;
+                _configService.RecordRecentTrack(
+                    media.Title,
+                    media.Artist,
+                    "",
+                    durSec,
+                    media.AppName);
+                BroadcastAll("config", _configService.Current);
+                _ = FetchAndBroadcastLyricsAsync(media.TrackKey, media.Title, media.Artist, media.Album, durSec, bypassCache: false, originalRawTitle: media.RawTitle);
+            }
+            else if (recoveredRealDuration)
+            {
+                // Track initially fired with stale/zero duration on Next/Prev -> re-fetch now that real duration arrived!
+                _lastLyricsFetchedDurSec = durSec;
+                _ = FetchAndBroadcastLyricsAsync(media.TrackKey, media.Title, media.Artist, media.Album, durSec, bypassCache: false, originalRawTitle: media.RawTitle);
+            }
+            else if (_lastLyrics is { Found: true } && _lastLyrics.TrackKey == media.TrackKey)
+            {
+                // Keep UI guaranteed in sync when switching back/forth between SMTC and browser sources
+                BroadcastAll("lyrics", _lastLyrics);
+            }
         }
     }
 
@@ -502,12 +527,16 @@ public sealed class TrayApplicationContext : ApplicationContext
         bool isPlaying = b.Status == "Playing";
         _browserConnectedUntilMonoMs = nowMono + 4000;
 
-        // If this browser tab is PAUSED, NEVER let it hijack another actively playing app/tab (Spotify Desktop, VK, Telegram, etc.)!
+        // If this browser tab is PAUSED, NEVER let it hijack another actively playing app/tab —
+        // EXCEPT during the brief 1.8s Next/Prev buffering grace window right after skipping a track!
         if (!isPlaying)
         {
-            _browserPlayingUntilMonoMs = 0;
-            _browserPlayingTrackKey = "";
-            if (_smtc.CurrentState.HasMedia && _smtc.CurrentState.Status == "Playing")
+            if (nowMono > _skipGraceUntilMonoMs)
+            {
+                _browserPlayingUntilMonoMs = 0;
+                _browserPlayingTrackKey = "";
+            }
+            if (_smtc.CurrentState.HasMedia && _smtc.CurrentState.Status == "Playing" && nowMono > _skipGraceUntilMonoMs)
                 return;
         }
 
@@ -609,6 +638,9 @@ public sealed class TrayApplicationContext : ApplicationContext
         if (!shouldEmit && !isPlaying && _lastBroadcastMedia.Source != "browser")
             return;
 
+        bool isNewTrack = trackKey != _lastLyricsTrackKey;
+        if (isNewTrack) shouldEmit = true;
+
         _lastBroadcastMedia = media;
         if (shouldEmit)
         {
@@ -618,17 +650,29 @@ public sealed class TrayApplicationContext : ApplicationContext
             BroadcastAll("media", media);
         }
 
-        if (trackKey != _lastLyricsTrackKey)
+        double durSec = media.DurationMs / 1000.0;
+        bool recoveredRealDuration = !isNewTrack
+            && (_lastLyrics is null || !_lastLyrics.Found || !_lastLyrics.Synced)
+            && (_lastLyricsFetchedDurSec <= 10 || _lastLyricsFetchedDurSec > 1200)
+            && durSec is >= 15 and <= 900;
+
+        if (isNewTrack)
         {
             _lastLyricsTrackKey = trackKey;
+            _lastLyricsFetchedDurSec = durSec;
             _configService.RecordRecentTrack(
                 media.Title,
                 media.Artist,
                 "",
-                media.DurationMs / 1000.0,
+                durSec,
                 b.AppName ?? "YouTube Music");
             BroadcastAll("config", _configService.Current);
-            _ = FetchAndBroadcastLyricsAsync(media.TrackKey, media.Title, media.Artist, media.Album, media.DurationMs / 1000.0, bypassCache: false, originalRawTitle: media.RawTitle);
+            _ = FetchAndBroadcastLyricsAsync(media.TrackKey, media.Title, media.Artist, media.Album, durSec, bypassCache: false, originalRawTitle: media.RawTitle);
+        }
+        else if (recoveredRealDuration)
+        {
+            _lastLyricsFetchedDurSec = durSec;
+            _ = FetchAndBroadcastLyricsAsync(media.TrackKey, media.Title, media.Artist, media.Album, durSec, bypassCache: false, originalRawTitle: media.RawTitle);
         }
         else if (gotFreshPageLyrics)
         {
@@ -761,25 +805,31 @@ public sealed class TrayApplicationContext : ApplicationContext
             for (int i = 0; i < _browserSyncedLines.Count; i++)
             {
                 var cur = _browserSyncedLines[i];
+                // Subtle -80ms vocal-attack lead for line-synced native lyrics so singers never beat the highlight!
+                double startMs = Math.Max(0, cur.TimeMs - 80.0);
                 double nextTime = i + 1 < _browserSyncedLines.Count
-                    ? _browserSyncedLines[i + 1].TimeMs
-                    : Math.Max(cur.TimeMs + 4000, durationMs);
-                double gap = Math.Max(700, nextTime - cur.TimeMs);
-                double endMs = cur.EndMs > cur.TimeMs ? cur.EndMs : cur.TimeMs + Math.Min(gap * 0.88, 6500);
+                    ? Math.Max(startMs + 400, _browserSyncedLines[i + 1].TimeMs - 80.0)
+                    : Math.Max(startMs + 4000, durationMs);
+                double gap = Math.Max(450, nextTime - startMs);
+                double tailMargin = Math.Min(210.0, gap * 0.16);
+                double maxCleanEnd = startMs + Math.Max(280, gap - tailMargin);
+                double endMs = cur.EndMs > cur.TimeMs
+                    ? Math.Min(maxCleanEnd, Math.Max(startMs + 280, cur.EndMs - 80.0))
+                    : Math.Min(maxCleanEnd, startMs + Math.Min(gap * 0.85, 6000));
                 var words = cur.Words is { Count: > 0 }
                     ? cur.Words
-                    : LyricsService.InterpolateWordsForLine(cur.Text, cur.TimeMs, endMs);
+                    : LyricsService.InterpolateWordsForLine(cur.Text, startMs, endMs);
 
                 lines.Add(new LyricsLineDto
                 {
-                    TimeMs = cur.TimeMs,
+                    TimeMs = startMs,
                     EndMs = endMs,
                     Text = cur.Text,
                     Words = words
                 });
             }
             bool hasWords = _browserSyncedLines.Count(l => l.Words is { Count: > 1 }) >= _browserSyncedLines.Count / 2;
-            return new LyricsPayloadDto
+            var payload = new LyricsPayloadDto
             {
                 TrackKey = trackKey,
                 Found = true,
@@ -789,6 +839,8 @@ public sealed class TrayApplicationContext : ApplicationContext
                 Lines = lines,
                 PlainLyrics = string.Join("\n", lines.Select(l => l.Text))
             };
+            LyricsService.EnsureCleanTailFinish(payload.Lines);
+            return payload;
         }
 
         if (!string.IsNullOrWhiteSpace(_browserPageLyrics) && _browserPageLyrics.Trim().Length >= 25)
@@ -808,6 +860,9 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private async Task FetchAndBroadcastLyricsAsync(string trackKey, string title, string artist, string album, double durationSec, bool bypassCache = false, string originalRawTitle = "")
     {
+        // Monotonic request generation guarantees rapid Next/Prev skips NEVER let an older fetch overwrite or blank out the new track!
+        long mySeq = Interlocked.Increment(ref _lyricsFetchSeq);
+
         // Cancel any in-flight background AI alignment for a previous track immediately!
         try { _aiAlignCts?.Cancel(); _aiAlignCts?.Dispose(); } catch { }
         _aiAlignCts = new CancellationTokenSource();
@@ -825,35 +880,39 @@ public sealed class TrayApplicationContext : ApplicationContext
         if (_configService.Current.AiLyricsAlign && !bypassCache)
         {
             var aiCached = _aligner.TryGetCachedAligned(trackKey, curVideoId);
-            if (aiCached is not null && trackKey == _lastLyricsTrackKey)
+            if (aiCached is not null && mySeq == Interlocked.Read(ref _lyricsFetchSeq) && trackKey == _lastLyricsTrackKey)
             {
+                LyricsService.EnsureCleanTailFinish(aiCached.Lines);
                 _lastLyrics = aiCached;
                 BroadcastAll("lyrics", aiCached);
                 return;
             }
         }
 
+        // Guard against bogus >20-minute non-music carryover duration poisoning duration matching!
+        double safeDurationSec = durationSec is >= 15 and <= 1080 ? durationSec : 0;
+
         var lyrics = await _lyrics.GetLyricsAsync(
             trackKey,
             title,
             artist,
             album,
-            durationSec,
+            safeDurationSec,
             bypassCache,
             originalRawTitle,
             onEarlyResult: early =>
             {
-                if (trackKey == _lastLyricsTrackKey && early.Found && (_lastLyrics is null || !_lastLyrics.Found || (!_lastLyrics.HasWordTiming && early.HasWordTiming)))
+                if (mySeq == Interlocked.Read(ref _lyricsFetchSeq) && trackKey == _lastLyricsTrackKey && early.Found && (_lastLyrics is null || !_lastLyrics.Found || (!_lastLyrics.HasWordTiming && early.HasWordTiming)))
                 {
                     _lastLyrics = early;
                     BroadcastAll("lyrics", early);
                 }
             });
 
-        if (trackKey == _lastLyricsTrackKey)
+        if (mySeq == Interlocked.Read(ref _lyricsFetchSeq) && trackKey == _lastLyricsTrackKey)
         {
             // Reconcile against official browser-page synced lyrics (Spotify/Yandex native master lock, 0% CPU!)
-            var browserFallback = BuildBrowserLyricsFallback(trackKey, durationSec * 1000.0);
+            var browserFallback = BuildBrowserLyricsFallback(trackKey, safeDurationSec * 1000.0);
             if (browserFallback is not null)
             {
                 var reconciled = ReconcileWithNativeBrowserSync(lyrics, browserFallback);
@@ -861,6 +920,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                     lyrics = reconciled;
             }
 
+            LyricsService.EnsureCleanTailFinish(lyrics.Lines);
             _lastLyrics = lyrics;
             BroadcastAll("lyrics", lyrics);
 
@@ -872,7 +932,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             if (needsAiAlign && !_fullscreenPaused && _configService.Current.AiLyricsAlign && _aligner.IsAvailable)
             {
                 var videoId = trackKey == _browserVideoTrackKey ? _browserVideoId : "";
-                _ = RunBackgroundAiAlignAsync(trackKey, title, artist, videoId, durationSec, lyrics, ct);
+                _ = RunBackgroundAiAlignAsync(trackKey, title, artist, videoId, safeDurationSec, lyrics, ct);
             }
         }
     }
@@ -1170,10 +1230,21 @@ public sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
+        if (action is "next" or "prev")
+        {
+            // Prevent background SMTC tabs from hijacking the session during the 1.8s Next/Prev buffering pause!
+            _skipGraceUntilMonoMs = Environment.TickCount64 + 1800;
+            _browserSyncedLines = null;
+            _browserPageLyrics = "";
+            _browserSyncedSource = "";
+        }
+
         // Route controls to whichever source is currently shown on the wallpaper (browser tab or active SMTC player)!
         if (_lastBroadcastMedia.Source == "browser" && Environment.TickCount64 < _browserConnectedUntilMonoMs)
         {
             _proxy.EnqueueBrowserCommand(action, seekMs);
+            if (action is "next" or "prev")
+                _ = Task.Delay(450).ContinueWith(_ => { try { _smtc.TriggerRefresh(); } catch { } });
             return;
         }
 

@@ -21,7 +21,7 @@ export function findActiveLyricIndex(lines: LyricsLine[], positionMs: number): n
 
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (lines[mid].timeMs <= positionMs + 55) {
+    if (lines[mid].timeMs <= positionMs + 25) {
       ans = mid;
       lo = mid + 1;
     } else {
