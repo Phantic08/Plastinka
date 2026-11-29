@@ -805,17 +805,15 @@ public sealed class TrayApplicationContext : ApplicationContext
             for (int i = 0; i < _browserSyncedLines.Count; i++)
             {
                 var cur = _browserSyncedLines[i];
-                // Subtle -80ms vocal-attack lead for line-synced native lyrics so singers never beat the highlight!
-                double startMs = Math.Max(0, cur.TimeMs - 80.0);
+                double startMs = Math.Max(0, cur.TimeMs);
                 double nextTime = i + 1 < _browserSyncedLines.Count
-                    ? Math.Max(startMs + 400, _browserSyncedLines[i + 1].TimeMs - 80.0)
+                    ? Math.Max(startMs + 400, _browserSyncedLines[i + 1].TimeMs)
                     : Math.Max(startMs + 4000, durationMs);
                 double gap = Math.Max(450, nextTime - startMs);
-                double tailMargin = Math.Min(210.0, gap * 0.16);
-                double maxCleanEnd = startMs + Math.Max(280, gap - tailMargin);
+                double maxCleanEnd = startMs + Math.Max(300, gap - 20.0);
                 double endMs = cur.EndMs > cur.TimeMs
-                    ? Math.Min(maxCleanEnd, Math.Max(startMs + 280, cur.EndMs - 80.0))
-                    : Math.Min(maxCleanEnd, startMs + Math.Min(gap * 0.85, 6000));
+                    ? Math.Min(maxCleanEnd, Math.Max(startMs + 300, cur.EndMs))
+                    : Math.Min(maxCleanEnd, startMs + Math.Min(gap * 0.92, 6000));
                 var words = cur.Words is { Count: > 0 }
                     ? cur.Words
                     : LyricsService.InterpolateWordsForLine(cur.Text, startMs, endMs);

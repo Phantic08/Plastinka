@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Cloud, CloudLightning, CloudRain, CloudSnow, Cpu, HardDrive, Monitor, Sun } from 'lucide-react';
-import type { ClockStyle, SystemStats, WeatherInfo } from '../types/aura';
+import type { ClockStyle, SystemStats, UiLanguage, WeatherInfo } from '../types/aura';
+import { getLocale, resolveLang } from '../utils/i18n';
 
-export const ClockWidget: React.FC<{ accentRgb: string; styleMode?: ClockStyle }> = ({
+export const ClockWidget: React.FC<{ accentRgb: string; styleMode?: ClockStyle; lang?: UiLanguage }> = ({
   accentRgb,
   styleMode = 'large',
+  lang = 'ru',
 }) => {
   const [now, setNow] = useState(() => new Date());
 
@@ -15,7 +17,7 @@ export const ClockWidget: React.FC<{ accentRgb: string; styleMode?: ClockStyle }
 
   const hours = now.getHours().toString().padStart(2, '0');
   const mins = now.getMinutes().toString().padStart(2, '0');
-  const dateStr = now.toLocaleDateString('ru-RU', {
+  const dateStr = now.toLocaleDateString(resolveLang(lang) === 'en' ? 'en-US' : 'ru-RU', {
     weekday: 'long',
     day: 'numeric',
     month: 'long',
@@ -74,10 +76,12 @@ export const ClockWidget: React.FC<{ accentRgb: string; styleMode?: ClockStyle }
   );
 };
 
-export const WeatherWidget: React.FC<{ weather: WeatherInfo | null; accentHex: string }> = ({
+export const WeatherWidget: React.FC<{ weather: WeatherInfo | null; accentHex: string; lang?: UiLanguage }> = ({
   weather,
   accentHex,
+  lang = 'ru',
 }) => {
+  const t = getLocale(lang);
   const Icon =
     weather?.icon === 'rain'
       ? CloudRain
@@ -106,7 +110,7 @@ export const WeatherWidget: React.FC<{ weather: WeatherInfo | null; accentHex: s
           {weather ? `${weather.tempC > 0 ? '+' : ''}${weather.tempC}°C` : '--°C'}
         </div>
         <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.6)', marginTop: 2 }}>
-          {weather ? `${weather.condition} · ${weather.city}` : 'Погода загружается...'}
+          {weather ? `${weather.condition} · ${weather.city}` : t.weatherLoading}
         </div>
       </div>
     </div>
@@ -118,7 +122,9 @@ export const SystemStatsWidget: React.FC<{
   monitorIndex: number;
   totalMonitors: number;
   accentHex: string;
-}> = ({ stats, monitorIndex, totalMonitors, accentHex }) => {
+  lang?: UiLanguage;
+}> = ({ stats, monitorIndex, totalMonitors, accentHex, lang = 'ru' }) => {
+  const t = getLocale(lang);
   return (
     <div
       className="glass-pill"
@@ -141,12 +147,12 @@ export const SystemStatsWidget: React.FC<{
       <span style={{ opacity: 0.25 }}>|</span>
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
         <HardDrive size={13} color={accentHex} />
-        RAM {stats ? `${stats.ramUsedGb}/${stats.ramTotalGb} ГБ` : '--'}
+        RAM {stats ? `${stats.ramUsedGb}/${stats.ramTotalGb} ${t.gbUnit}` : '--'}
       </span>
       <span style={{ opacity: 0.25 }}>|</span>
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
         <Monitor size={13} color={accentHex} />
-        Монитор {monitorIndex + 1}/{Math.max(1, totalMonitors)}
+        {t.monitorWord} {monitorIndex + 1}/{Math.max(1, totalMonitors)}
       </span>
     </div>
   );

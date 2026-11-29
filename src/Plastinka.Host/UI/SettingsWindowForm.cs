@@ -49,11 +49,11 @@ public sealed class SettingsWindowForm : Form
         _smallIcon = Program.LoadEmbeddedIcon(24);
         _bigIcon = Program.LoadEmbeddedIcon(48);
 
-        Text = "Plastinka — Настройки";
+        Text = "Plastinka";
         Icon = _bigIcon;
-        Width = 475;
-        Height = 695;
-        MinimumSize = new Size(410, 540);
+        Width = 532;
+        Height = 740;
+        MinimumSize = new Size(460, 580);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Color.FromArgb(10, 12, 18);
         ForeColor = Color.White;

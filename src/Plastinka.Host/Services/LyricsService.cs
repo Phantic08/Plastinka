@@ -133,7 +133,7 @@ public sealed class LyricsService
         if (string.IsNullOrWhiteSpace(rawTitle) || IsNonSongPlaceholder(rawTitle, rawArtist))
             return new LyricsPayloadDto { TrackKey = trackKey, Found = false };
 
-        var cacheFile = Path.Combine(_cacheDir, "v14_" + HashKey(trackKey) + ".json");
+        var cacheFile = Path.Combine(_cacheDir, "v15_" + HashKey(trackKey) + ".json");
         if (!bypassCache)
         {
             try
@@ -445,9 +445,8 @@ public sealed class LyricsService
     }
 
     /// <summary>
-    /// Guarantees that on rapid-fire vocals / fast rap, the last 1-2 words of EVERY line ALWAYS finish lighting up
-    /// cleanly BEFORE `findActiveLyricIndex` transitions to the next line — never cut off or skipped!
-    /// Preserves exact relative word pacing while clamping trailing tails safely before `nextLine.TimeMs`.
+    /// Cleanly prevents trailing word EndMs tails from overlapping into the next word or next line
+    /// WITHOUT ever shifting any word's start TimeMs earlier (zero racing ahead!).
     /// </summary>
     public static void EnsureCleanTailFinish(List<LyricsLineDto>? lines)
     {
@@ -458,31 +457,33 @@ public sealed class LyricsService
             var cur = lines[i];
             if (cur.Words is null || cur.Words.Count == 0) continue;
 
+            // Clamp internal word EndMs overlaps cleanly without moving any word's TimeMs
+            for (int w = 0; w + 1 < cur.Words.Count; w++)
+            {
+                double nextWordStart = cur.Words[w + 1].TimeMs;
+                if (cur.Words[w].EndMs > nextWordStart && nextWordStart > cur.Words[w].TimeMs + 40.0)
+                {
+                    cur.Words[w].EndMs = Math.Round(nextWordStart, 1);
+                }
+            }
+
             if (i + 1 < lines.Count)
             {
                 double nextStart = lines[i + 1].TimeMs;
-                double gap = nextStart - cur.TimeMs;
-                if (gap <= 220) continue;
+                if (nextStart <= cur.TimeMs + 120.0) continue;
 
-                // Keep 75–160ms breathing margin before nextLine flips so the eye sees the final word reach 100%!
-                double margin = Math.Min(160.0, Math.Max(75.0, gap * 0.14));
-                double maxFinish = Math.Max(cur.TimeMs + 180.0, nextStart - margin);
-
-                double lastWordEnd = cur.Words[^1].EndMs;
-                if (lastWordEnd > maxFinish)
+                // Only trim trailing reverb tail past nextStart — NEVER shift TimeMs earlier!
+                double maxFinish = nextStart - 15.0;
+                foreach (var w in cur.Words)
                 {
-                    double origSpan = Math.Max(120.0, lastWordEnd - cur.TimeMs);
-                    double targetSpan = Math.Max(140.0, maxFinish - cur.TimeMs);
-                    double scale = targetSpan / origSpan;
-
-                    foreach (var w in cur.Words)
+                    if (w.EndMs > maxFinish && w.TimeMs < maxFinish - 45.0)
                     {
-                        double relS = Math.Max(0, w.TimeMs - cur.TimeMs);
-                        double relE = Math.Max(relS + 45.0, w.EndMs - cur.TimeMs);
-                        w.TimeMs = Math.Round(cur.TimeMs + relS * scale, 1);
-                        w.EndMs = Math.Round(Math.Min(maxFinish, Math.Max(w.TimeMs + 45.0, cur.TimeMs + relE * scale)), 1);
+                        w.EndMs = Math.Round(maxFinish, 1);
                     }
-                    cur.EndMs = Math.Round(Math.Min(cur.EndMs, maxFinish), 1);
+                }
+                if (cur.EndMs > maxFinish && cur.TimeMs < maxFinish - 120.0)
+                {
+                    cur.EndMs = Math.Round(maxFinish, 1);
                 }
             }
         }
@@ -787,8 +788,6 @@ public sealed class LyricsService
             var lines = ParseWordSyncedFormat(krcText, isRelativeKrc: true, title, artist);
             if (lines.Count >= 4)
             {
-                // Kugou KRC karaoke timestamps systematically trail vocal attack by ~150ms
-                ApplyKaraokeLeadMs(lines, 150.0);
                 return new LyricsPayloadDto
                 {
                     TrackKey = trackKey,
@@ -1168,13 +1167,6 @@ public sealed class LyricsService
                 return null;
 
             bool realWordSync = isWordType && linesWithWords >= lines.Count / 2;
-            if (realWordSync &&
-                (upstreamSrc.Contains("QQ", StringComparison.OrdinalIgnoreCase) ||
-                 upstreamSrc.Contains("Kugou", StringComparison.OrdinalIgnoreCase)))
-            {
-                // QQ Music / Kugou karaoke word tracks systematically lag vocal onset by ~150ms
-                ApplyKaraokeLeadMs(lines, 150.0);
-            }
             return new LyricsPayloadDto
             {
                 TrackKey = trackKey,
@@ -1376,21 +1368,6 @@ public sealed class LyricsService
         }
 
         return result;
-    }
-
-    private static void ApplyKaraokeLeadMs(List<LyricsLineDto> lines, double leadMs)
-    {
-        if (leadMs <= 0) return;
-        foreach (var ln in lines)
-        {
-            ln.TimeMs = Math.Max(0, ln.TimeMs - leadMs);
-            ln.EndMs = Math.Max(ln.TimeMs + 150, ln.EndMs - leadMs * 0.7);
-            foreach (var w in ln.Words)
-            {
-                w.TimeMs = Math.Max(0, w.TimeMs - leadMs);
-                w.EndMs = Math.Max(w.TimeMs + 50, w.EndMs - leadMs * 0.65);
-            }
-        }
     }
 
     private async Task<LyricsPayloadDto?> TryLyricsOvhAsync(string trackKey, string title, string artist)
@@ -1733,10 +1710,6 @@ public sealed class LyricsService
         hasEnhancedWords = enhancedCount >= Math.Max(3, rawLines.Count / 3);
         rawLines.Sort((a, b) => a.TimeMs.CompareTo(b.TimeMs));
 
-        // Subtle -80ms vocal-attack lead on line-synced LRC so highlight fires right as the singer starts!
-        foreach (var ln in rawLines)
-            ln.TimeMs = Math.Max(0, ln.TimeMs - 80.0);
-
         // Self-calibrate singing pace (ms/syllable) directly from this song's own consecutive dense lines!
         double songMsPerSyl = ComputeSongMsPerSyllable(rawLines.Select(l => (l.TimeMs, l.Text)).ToList());
 
@@ -1760,8 +1733,7 @@ public sealed class LyricsService
             {
                 for (int w = 0; w < cur.Words.Count; w++)
                 {
-                    cur.Words[w].TimeMs = Math.Max(0, cur.Words[w].TimeMs - 80.0);
-                    cur.Words[w].EndMs = w + 1 < cur.Words.Count ? Math.Max(cur.Words[w].TimeMs + 50, cur.Words[w + 1].TimeMs - 80.0) : cur.EndMs;
+                    cur.Words[w].EndMs = w + 1 < cur.Words.Count ? Math.Max(cur.Words[w].TimeMs + 50, cur.Words[w + 1].TimeMs) : cur.EndMs;
                 }
             }
         }
@@ -1841,13 +1813,10 @@ public sealed class LyricsService
         int syllables = CountSyllables(text);
 
         double msPerWord = gapMs / words;
-        // Reserve a crisp finish margin before the next line starts so rapid verses NEVER clip the last 1-2 words!
-        double tailReserve = Math.Min(210.0, Math.Max(95.0, gapMs * 0.14));
-        double maxBeforeNext = Math.Max(280.0, gapMs - tailReserve);
-        double fillRatio = msPerWord < 260 ? 0.88 : msPerWord < 430 ? 0.84 : 0.78;
-        // Song-calibrated vocal ceiling so pause-followed lines & short shouts NEVER drag into silence!
-        double syllableCeiling = Math.Max(440, syllables * songMsPerSyl * 1.00 + 110.0);
-        return Math.Min(maxBeforeNext, Math.Min(gapMs * fillRatio, syllableCeiling));
+        double fillRatio = msPerWord < 280 ? 0.94 : msPerWord < 480 ? 0.90 : 0.84;
+        // Song-calibrated vocal ceiling so pause-followed lines never drag into silence while keeping exact honest pace
+        double syllableCeiling = Math.Max(480, syllables * songMsPerSyl * 1.06 + 150.0);
+        return Math.Min(Math.Max(300.0, gapMs - 20.0), Math.Min(gapMs * fillRatio, syllableCeiling));
     }
 
     private static double ComputeMusicalWordWeight(string token, bool isLastWord, double avgMsPerWord)
@@ -1863,14 +1832,11 @@ public sealed class LyricsService
 
         // Brief vocal sustain / breath at mid-line punctuation
         if (token.EndsWith(',') || token.EndsWith(';') || token.EndsWith('…') || token.EndsWith("..."))
-            weight *= avgMsPerWord < 290 ? 1.06 : 1.18;
+            weight *= avgMsPerWord < 290 ? 1.05 : 1.15;
 
-        // On fast lines, NEVER stretch the final word or it gets cut off before reaching 100%!
-        if (isLastWord)
-        {
-            double endMul = avgMsPerWord < 300 ? 0.88 : avgMsPerWord < 480 ? 1.04 : 1.22;
-            weight *= endMul;
-        }
+        // Neutral weight on normal/fast lines, natural sustain only on slow ballads
+        if (isLastWord && avgMsPerWord >= 520)
+            weight *= 1.14;
 
         return weight;
     }

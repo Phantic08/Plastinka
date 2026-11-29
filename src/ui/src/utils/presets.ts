@@ -317,6 +317,7 @@ export function extractPresetSnapshot(cfg: AppConfig): Partial<AppConfig> {
 
 export const DEFAULT_CONFIG: AppConfig = {
   activePresetId: 'vinyl-studio',
+  language: 'ru',
   monitorMode: 'all',
   selectedMonitorId: '',
   desktopMode: 'wallpaper',

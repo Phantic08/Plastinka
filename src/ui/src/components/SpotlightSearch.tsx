@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Disc3, ExternalLink, FolderOpen, Link2, Pin, Play, Search, X } from 'lucide-react';
-import type { QuickTrackItem, SearchResult } from '../types/aura';
+import type { QuickTrackItem, SearchResult, UiLanguage } from '../types/aura';
 import { formatDuration } from '../utils/lyricsSync';
+import { getLocale } from '../utils/i18n';
 
 interface SpotlightSearchProps {
   open: boolean;
@@ -9,6 +10,7 @@ interface SpotlightSearchProps {
   searching: boolean;
   hasYtDlp: boolean;
   accentHex: string;
+  lang?: UiLanguage;
   onClose: () => void;
   onSearch: (query: string) => void;
   onPlay: (track: QuickTrackItem, mode?: string) => void;
@@ -22,6 +24,7 @@ export const SpotlightSearch: React.FC<SpotlightSearchProps> = ({
   searching,
   hasYtDlp,
   accentHex,
+  lang = 'ru',
   onClose,
   onSearch,
   onPlay,
@@ -30,6 +33,7 @@ export const SpotlightSearch: React.FC<SpotlightSearchProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const t = getLocale(lang);
 
   useEffect(() => {
     if (open) {
@@ -63,7 +67,7 @@ export const SpotlightSearch: React.FC<SpotlightSearchProps> = ({
     const isUrl = /^https?:\/\//i.test(trimmed) || /^spotify:/i.test(trimmed);
     const item: QuickTrackItem = {
       id: 'custom-' + Date.now().toString(36),
-      title: isUrl ? 'Закреплённая ссылка' : trimmed,
+      title: isUrl ? t.spotlightPinnedLink : trimmed,
       artist: isUrl ? trimmed.replace(/^https?:\/\//, '').slice(0, 32) : 'YouTube Music',
       query: trimmed,
       url: isUrl ? trimmed : `https://music.youtube.com/search?q=${encodeURIComponent(trimmed)}`,
@@ -116,7 +120,7 @@ export const SpotlightSearch: React.FC<SpotlightSearchProps> = ({
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Название трека или ссылка (YouTube Music / Spotify / Яндекс)..."
+            placeholder={t.spotlightPlaceholder}
             style={{
               flex: 1,
               background: 'transparent',
@@ -131,7 +135,7 @@ export const SpotlightSearch: React.FC<SpotlightSearchProps> = ({
             <Disc3 size={18} color={accentHex} style={{ animation: 'slowSpin 1s linear infinite' }} />
           )}
           <button type="submit" className="aura-btn aura-btn-accent">
-            Найти
+            {t.find}
           </button>
           <button type="button" onClick={onClose} className="icon-circle-btn" style={{ width: 30, height: 30 }}>
             <X size={15} />
@@ -149,16 +153,16 @@ export const SpotlightSearch: React.FC<SpotlightSearchProps> = ({
           }}
         >
           <button className="aura-btn" onClick={onPickLocalAudio}>
-            <FolderOpen size={13} /> Добавить MP3 / FLAC с ПК
+            <FolderOpen size={13} /> {t.addLocalAudio}
           </button>
           {query.trim() && (
             <button className="aura-btn" onClick={pinDirectLink}>
-              <Link2 size={13} /> Закрепить «{query.trim().slice(0, 26)}» и включить
+              <Link2 size={13} /> {t.spotlightPinAndPlay} «{query.trim().slice(0, 26)}»
             </button>
           )}
           {!hasYtDlp && (
             <span style={{ fontSize: 11, color: '#fbbf24', alignSelf: 'center' }}>
-              yt-dlp не найден — ссылки откроются в YT Music браузера
+              {t.spotlightNoYtDlp}
             </span>
           )}
         </div>
@@ -167,9 +171,7 @@ export const SpotlightSearch: React.FC<SpotlightSearchProps> = ({
         <div className="aura-scroll" style={{ maxHeight: 370, overflowY: 'auto', padding: 10 }}>
           {results.length === 0 ? (
             <div style={{ padding: '26px 16px', textAlign: 'center', fontSize: 13, color: 'rgba(255,255,255,0.48)' }}>
-              {searching
-                ? 'Ищем треки в YouTube Music...'
-                : 'Введи название песни и нажми Enter — можно включить сразу или добавить в избранное'}
+              {searching ? t.spotlightSearching : t.spotlightEmpty}
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -202,17 +204,17 @@ export const SpotlightSearch: React.FC<SpotlightSearchProps> = ({
                       </div>
                     </div>
                     <button
-                      title="Включить сразу (встроенный плеер)"
+                      title={t.spotlightPlayNow}
                       className="aura-btn aura-btn-accent"
                       onClick={() => {
                         onPlay(track, 'builtin');
                         onClose();
                       }}
                     >
-                      <Play size={13} /> Играть
+                      <Play size={13} /> {t.spotlightPlayNow}
                     </button>
                     <button
-                      title="Открыть в YT Music"
+                      title={t.spotlightOpenYt}
                       className="icon-circle-btn"
                       style={{ width: 32, height: 32 }}
                       onClick={() => {
@@ -223,7 +225,7 @@ export const SpotlightSearch: React.FC<SpotlightSearchProps> = ({
                       <ExternalLink size={13} />
                     </button>
                     <button
-                      title="Добавить в избранное"
+                      title={t.pinFavorite}
                       className="icon-circle-btn"
                       style={{ width: 32, height: 32 }}
                       onClick={() => onPin(track)}

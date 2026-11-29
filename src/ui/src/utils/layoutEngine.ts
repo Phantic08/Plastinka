@@ -38,7 +38,10 @@ export function computeSafeSlots(
   const vpScale = Math.max(0.68, Math.min(1.14, rawScale));
 
   const hasKaraoke = config.lyricsStyle === 'karaoke';
-  const hasKinetic = config.lyricsStyle === 'kinetic';
+  const hasKinetic =
+    config.lyricsStyle === 'kinetic' ||
+    config.lyricsStyle === 'poster' ||
+    config.lyricsStyle === 'typewriter';
   const hasChatOrCode = config.lyricsStyle === 'chat' || config.lyricsStyle === 'code';
   const hasVinyl =
     config.visualizerStyle === 'vinyl' ||

@@ -14,9 +14,10 @@ import {
   SlidersHorizontal,
   Volume2,
 } from 'lucide-react';
-import type { LyricsStyle, MediaState, PlayerStyle } from '../types/aura';
+import type { LyricsStyle, MediaState, PlayerStyle, UiLanguage } from '../types/aura';
 import { formatDuration } from '../utils/lyricsSync';
 import { usePlaybackClock } from '../utils/usePlaybackClock';
+import { getLocale } from '../utils/i18n';
 
 interface FloatingPlayerProps {
   media: MediaState;
@@ -25,14 +26,12 @@ interface FloatingPlayerProps {
   accentHex: string;
   accentRgb: string;
   lyricsStyle: LyricsStyle;
+  lang?: UiLanguage;
   isPinnedCurrent: boolean;
   builtinVolume: number;
   onControl: (action: string, posMs?: number) => void;
   onSelectSession: (sessionId: string) => void;
   onCycleLyrics: () => void;
-  trackOffsetMs?: number;
-  onNudgeTrackOffset?: (deltaMs: number) => void;
-  onResetTrackOffset?: () => void;
   onPinCurrent: () => void;
   onOpenSearch: () => void;
   onOpenCustomizer: () => void;
@@ -46,14 +45,12 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
   accentHex,
   accentRgb,
   lyricsStyle,
+  lang = 'ru',
   isPinnedCurrent,
   builtinVolume,
   onControl,
   onSelectSession,
   onCycleLyrics,
-  trackOffsetMs = 0,
-  onNudgeTrackOffset,
-  onResetTrackOffset,
   onPinCurrent,
   onOpenSearch,
   onOpenCustomizer,
@@ -61,6 +58,7 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
 }) => {
   const [showSessions, setShowSessions] = useState(false);
   const positionMs = usePlaybackClock(media, paused);
+  const t = getLocale(lang);
 
   const progress =
     media.durationMs > 0 ? Math.min(100, Math.max(0, (positionMs / media.durationMs) * 100)) : 0;
@@ -107,10 +105,10 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
 
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 13.5, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {media.hasMedia ? media.title : 'Ожидание трека'}
+            {media.hasMedia ? media.title : t.waitingForTrack}
           </div>
           <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.58)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginBottom: 5 }}>
-            {media.hasMedia ? `${media.artist || media.appName}` : 'YT Music / браузер / Spotify'}
+            {media.hasMedia ? `${media.artist || media.appName}` : t.startAnyPlayer}
           </div>
           <div onClick={handleSeek} style={{ height: 4, borderRadius: 999, background: 'rgba(255,255,255,0.14)', cursor: 'pointer', overflow: 'hidden' }}>
             <div style={{ width: `${progress}%`, height: '100%', background: accentHex, transition: 'width 100ms linear' }} />
@@ -118,17 +116,17 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          <button title="Назад" onClick={() => onControl('prev')} className="icon-circle-btn" style={{ width: 30, height: 30 }}>
+          <button title={t.prevTrack} onClick={() => onControl('prev')} className="icon-circle-btn" style={{ width: 30, height: 30 }}>
             <SkipBack size={13} />
           </button>
           <button
-            title={media.status === 'Playing' ? 'Пауза' : 'Воспроизвести'}
+            title={media.status === 'Playing' ? t.pause : t.play}
             onClick={() => onControl('toggle')}
             style={{ width: 36, height: 36, borderRadius: '50%', border: 'none', background: '#fff', color: '#090b12', display: 'grid', placeItems: 'center', cursor: 'pointer' }}
           >
             {media.status === 'Playing' ? <Pause size={15} fill="#090b12" /> : <Play size={15} fill="#090b12" style={{ marginLeft: 1 }} />}
           </button>
-          <button title="Вперёд" onClick={() => onControl('next')} className="icon-circle-btn" style={{ width: 30, height: 30 }}>
+          <button title={t.nextTrack} onClick={() => onControl('next')} className="icon-circle-btn" style={{ width: 30, height: 30 }}>
             <SkipForward size={13} />
           </button>
         </div>
@@ -136,8 +134,9 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
     );
   }
 
-  // Compact modern studio card (default — never clips behind Windows taskbar!)
+  // Compact modern studio card (clean, clutter-free — no sync pill on the desktop card)
   const isFull = playerStyle === 'full';
+  const lyricsShortName = t.lyricsStyles[lyricsStyle]?.short ?? t.lyricsStyles.off.short;
 
   return (
     <div
@@ -180,7 +179,7 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
                 background: media.status === 'Playing' ? '#34d399' : accentHex,
               }}
             />
-            <span>{media.source === 'builtin' ? 'Встроенный плеер' : media.appName || 'Плеер'}</span>
+            <span>{media.source === 'builtin' ? t.builtinPlayer : media.appName || t.playerDefault}</span>
             {media.sessions.length > 1 && <ChevronDown size={11} />}
           </button>
 
@@ -201,7 +200,7 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
               }}
             >
               <button className="aura-btn" style={{ justifyContent: 'flex-start', border: 'none' }} onClick={() => { onSelectSession('auto'); setShowSessions(false); }}>
-                Авто (активный плеер)
+                {t.autoActivePlayer}
               </button>
               {media.sessions.map((s) => (
                 <button
@@ -221,7 +220,7 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
         <div style={{ display: 'flex', gap: 5 }}>
           {media.hasMedia && (
             <button
-              title={isPinnedCurrent ? 'В избранном' : 'Добавить в избранное'}
+              title={isPinnedCurrent ? t.inFavorites : t.pinFavorite}
               onClick={onPinCurrent}
               className="icon-circle-btn"
               style={{
@@ -233,10 +232,10 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
               <Pin size={12} />
             </button>
           )}
-          <button title="Поиск трека" onClick={onOpenSearch} className="icon-circle-btn" style={{ width: 26, height: 26 }}>
+          <button title={t.searchTrack} onClick={onOpenSearch} className="icon-circle-btn" style={{ width: 26, height: 26 }}>
             <Search size={12} />
           </button>
-          <button title="Настройки" onClick={onOpenCustomizer} className="icon-circle-btn" style={{ width: 26, height: 26 }}>
+          <button title={t.settings} onClick={onOpenCustomizer} className="icon-circle-btn" style={{ width: 26, height: 26 }}>
             <SlidersHorizontal size={12} />
           </button>
         </div>
@@ -265,10 +264,10 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
           </div>
           <div style={{ textAlign: 'center', width: '100%' }}>
             <div style={{ fontSize: 15, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {media.hasMedia ? media.title : 'Ничего не играет'}
+              {media.hasMedia ? media.title : t.nothingPlaying}
             </div>
             <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {media.hasMedia ? media.artist || media.appName : 'Включи любой плеер'}
+              {media.hasMedia ? media.artist || media.appName : t.startAnyPlayer}
             </div>
           </div>
         </>
@@ -295,10 +294,10 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 14, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {media.hasMedia ? media.title : 'Ничего не играет'}
+              {media.hasMedia ? media.title : t.nothingPlaying}
             </div>
             <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.6)', marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {media.hasMedia ? media.artist || media.appName : 'Включи YT Music или Spotify'}
+              {media.hasMedia ? media.artist || media.appName : t.startAnyPlayer}
             </div>
           </div>
         </div>
@@ -334,14 +333,14 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
 
       {/* Controls */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10 }}>
-        <button title="Перемешать" onClick={() => onControl('shuffle')} className="icon-circle-btn" style={{ width: 28, height: 28, color: media.isShuffle ? accentHex : undefined }}>
+        <button title={t.shuffle} onClick={() => onControl('shuffle')} className="icon-circle-btn" style={{ width: 28, height: 28, color: media.isShuffle ? accentHex : undefined }}>
           <Shuffle size={12} />
         </button>
-        <button title="Предыдущий" onClick={() => onControl('prev')} className="icon-circle-btn" style={{ width: 34, height: 34 }}>
+        <button title={t.prevTrack} onClick={() => onControl('prev')} className="icon-circle-btn" style={{ width: 34, height: 34 }}>
           <SkipBack size={15} />
         </button>
         <button
-          title={media.status === 'Playing' ? 'Пауза' : 'Воспроизвести'}
+          title={media.status === 'Playing' ? t.pause : t.play}
           onClick={() => onControl('toggle')}
           style={{
             width: 42,
@@ -358,89 +357,31 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
         >
           {media.status === 'Playing' ? <Pause size={18} fill="#090b12" /> : <Play size={18} fill="#090b12" style={{ marginLeft: 2 }} />}
         </button>
-        <button title="Следующий" onClick={() => onControl('next')} className="icon-circle-btn" style={{ width: 34, height: 34 }}>
+        <button title={t.nextTrack} onClick={() => onControl('next')} className="icon-circle-btn" style={{ width: 34, height: 34 }}>
           <SkipForward size={15} />
         </button>
-        <button title="Повтор" onClick={() => onControl('repeat')} className="icon-circle-btn" style={{ width: 28, height: 28, color: media.repeatMode && media.repeatMode !== 'None' ? accentHex : undefined }}>
+        <button title={t.repeat} onClick={() => onControl('repeat')} className="icon-circle-btn" style={{ width: 28, height: 28, color: media.repeatMode && media.repeatMode !== 'None' ? accentHex : undefined }}>
           <Repeat size={12} />
         </button>
       </div>
 
-      {/* Bottom quick lyrics cycle + per-track instant sync nudge + volume */}
-      <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-        <button onClick={onCycleLyrics} className="aura-btn" style={{ padding: '4px 10px', fontSize: 11 }}>
+      {/* Clean bottom row: lyrics style switcher (+ volume only for built-in player) */}
+      <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+        <button
+          onClick={onCycleLyrics}
+          className="aura-btn"
+          style={{
+            padding: '5px 12px',
+            fontSize: 11,
+            width: media.source === 'builtin' ? undefined : '100%',
+            borderRadius: 11,
+          }}
+        >
           <MessageSquareQuote size={12} color={accentHex} />
           <span>
-            Текст: {lyricsStyle === 'editorial' ? 'Карточка' : lyricsStyle === 'kinetic' ? 'Крупно' : lyricsStyle === 'karaoke' ? 'Караоке' : lyricsStyle === 'chat' ? 'Мессенджер' : lyricsStyle === 'code' ? 'Код' : 'Скрыт'}
+            {t.lyricsLabel}: {lyricsShortName}
           </span>
         </button>
-
-        {media.hasMedia && lyricsStyle !== 'off' && onNudgeTrackOffset && media.source !== 'builtin' && (
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 2,
-              padding: '2px 4px',
-              borderRadius: 9,
-              background: 'rgba(255,255,255,0.06)',
-              border: `1px solid ${trackOffsetMs !== 0 ? `rgba(${accentRgb}, 0.45)` : 'rgba(255,255,255,0.08)'}`,
-            }}
-          >
-            <button
-              title="Текст позже (-0.2с для этого трека)"
-              onClick={() => onNudgeTrackOffset(-200)}
-              style={{
-                width: 20,
-                height: 20,
-                borderRadius: 6,
-                border: 'none',
-                background: 'transparent',
-                color: 'rgba(255,255,255,0.78)',
-                cursor: 'pointer',
-                fontSize: 13,
-                fontWeight: 700,
-                lineHeight: 1,
-              }}
-            >
-              −
-            </button>
-            <button
-              title={trackOffsetMs !== 0 ? 'Сбросить сдвиг этого трека (0с)' : 'Сдвиг текста только для этого трека (сохраняется навсегда)'}
-              onClick={() => trackOffsetMs !== 0 && onResetTrackOffset?.()}
-              style={{
-                border: 'none',
-                background: 'transparent',
-                color: trackOffsetMs !== 0 ? accentHex : 'rgba(255,255,255,0.52)',
-                cursor: trackOffsetMs !== 0 ? 'pointer' : 'default',
-                fontSize: 10,
-                fontWeight: 700,
-                fontVariantNumeric: 'tabular-nums',
-                padding: '0 3px',
-              }}
-            >
-              {trackOffsetMs === 0 ? 'синхр' : `${trackOffsetMs > 0 ? '+' : ''}${(trackOffsetMs / 1000).toFixed(1)}с`}
-            </button>
-            <button
-              title="Текст раньше (+0.2с для этого трека)"
-              onClick={() => onNudgeTrackOffset(200)}
-              style={{
-                width: 20,
-                height: 20,
-                borderRadius: 6,
-                border: 'none',
-                background: 'transparent',
-                color: 'rgba(255,255,255,0.78)',
-                cursor: 'pointer',
-                fontSize: 13,
-                fontWeight: 700,
-                lineHeight: 1,
-              }}
-            >
-              +
-            </button>
-          </div>
-        )}
 
         {media.source === 'builtin' && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 1 }}>

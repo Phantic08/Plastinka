@@ -7,6 +7,9 @@ public sealed class AppConfig
     [JsonPropertyName("activePresetId")]
     public string ActivePresetId { get; set; } = "vinyl-studio";
 
+    [JsonPropertyName("language")]
+    public string Language { get; set; } = "ru"; // "ru" | "en"
+
     [JsonPropertyName("monitorMode")]
     public string MonitorMode { get; set; } = "all"; // "all" | "primary" | "single"
 
@@ -45,7 +48,7 @@ public sealed class AppConfig
     public string CustomBackgroundPath { get; set; } = "";
 
     [JsonPropertyName("lyricsStyle")]
-    public string LyricsStyle { get; set; } = "editorial"; // "editorial" | "kinetic" | "karaoke" | "chat" | "off"
+    public string LyricsStyle { get; set; } = "editorial"; // "editorial" | "kinetic" | "karaoke" | "chat" | "code" | "poster" | "typewriter" | "scatter" | "off"
 
     [JsonPropertyName("lyricsWordMode")]
     public string LyricsWordMode { get; set; } = "smooth"; // "smooth" | "word" | "line"

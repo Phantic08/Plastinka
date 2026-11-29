@@ -487,7 +487,7 @@ public sealed class SmtcMediaService : IDisposable
 
         bool freshTimelineEvent = lastUpdUnix > 0 && lastUpdUnix != _lastObservedTimelineUpdMs;
 
-        // Compute the true wall-clock extrapolated SMTC position cleanly
+        // Compute the true wall-clock extrapolated SMTC position cleanly (exact, zero artificial lead)
         double smtcTruePosMs = rawPosMs;
         if (chosen.Status == "Playing" && lastUpdUnix > 0)
         {
@@ -495,9 +495,6 @@ public sealed class SmtcMediaService : IDisposable
             if (ageMs > 0 && ageMs < 7_200_000)
                 smtcTruePosMs = rawPosMs + ageMs;
         }
-        // Compensate Spotify Desktop's systematic Windows SMTC audio-pipeline lag (~220ms behind speakers)
-        if (isSpotify && chosen.Status == "Playing" && smtcTruePosMs > 0)
-            smtcTruePosMs += 220.0;
         if (durationMs > 0) smtcTruePosMs = Math.Min(durationMs, smtcTruePosMs);
 
         if (trackChanged)
@@ -505,8 +502,7 @@ public sealed class SmtcMediaService : IDisposable
             // CRITICAL FIX FOR NEXT/PREV ACROSS ALL PLAYERS (Spotify, Chrome, Yandex, VLC, Telegram):
             // Whenever switching from Track A to Track B (!isFirstEverTrack), a newly skipped song ALWAYS starts
             // near 0:00 — NEVER at Track A's leftover 2:30 position! Only trust rawPosMs on track switch if it is
-            // a genuinely fresh near-start timeline event (< 6s); otherwise start cleanly at `initLead`!
-            double initLead = chosen.Status == "Playing" ? (isSpotify ? 240.0 : 120.0) : 0.0;
+            // a genuinely fresh near-start timeline event (< 6s); otherwise start cleanly at 0ms!
             double safeStartPos;
             if (isFirstEverTrack)
             {
@@ -515,12 +511,12 @@ public sealed class SmtcMediaService : IDisposable
             }
             else if (freshTimelineEvent && rawPosMs < 6000 && (lastUpdUnix <= 0 || (nowUnixMs - lastUpdUnix) < 4000))
             {
-                safeStartPos = Math.Max(initLead, smtcTruePosMs);
+                safeStartPos = smtcTruePosMs;
             }
             else
             {
                 // Track switch via Next/Prev/Auto-next while player hasn't reset Position yet -> NEVER jump to end of song!
-                safeStartPos = initLead;
+                safeStartPos = 0.0;
             }
 
             _lastTrackKey = trackKey;

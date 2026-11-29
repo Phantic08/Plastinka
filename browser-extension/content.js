@@ -360,9 +360,6 @@
       positionMs = Math.min(hookedClock.durationMs, hookedClock.positionMs + elapsed);
       durationMs = hookedClock.durationMs;
       playbackRate = hookedClock.playbackRate;
-    } else if (status === 'Playing') {
-      // Spotify Web integer DOM label systematically lags real audio output by ~280ms
-      positionMs += 280;
     }
 
     let pageLyrics = '';

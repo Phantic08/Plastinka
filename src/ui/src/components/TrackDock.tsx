@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Disc3, ExternalLink, History, Music2, Pin, Play, Plus } from 'lucide-react';
-import type { QuickTrackItem } from '../types/aura';
+import type { QuickTrackItem, UiLanguage } from '../types/aura';
+import { resolveLang } from '../utils/i18n';
 
 interface TrackDockProps {
   pinnedTracks: QuickTrackItem[];
@@ -9,6 +10,7 @@ interface TrackDockProps {
   loadingTrackId: string | null;
   accentHex: string;
   accentRgb: string;
+  lang?: UiLanguage;
   onPlayTrack: (track: QuickTrackItem, mode?: string) => void;
   onPinTrack: (track: QuickTrackItem) => void;
   onOpenSearch: () => void;
@@ -25,12 +27,14 @@ export const TrackDock: React.FC<TrackDockProps> = ({
   loadingTrackId,
   accentHex,
   accentRgb,
+  lang = 'ru',
   onPlayTrack,
   onPinTrack,
   onOpenSearch,
 }) => {
   const [tab, setTab] = useState<'pinned' | 'recent'>(() => (pinnedTracks.length > 0 ? 'pinned' : 'recent'));
   const list = tab === 'pinned' ? pinnedTracks : recentTracks;
+  const isEn = resolveLang(lang) === 'en';
 
   return (
     <div
@@ -75,7 +79,7 @@ export const TrackDock: React.FC<TrackDockProps> = ({
               color: tab === 'pinned' ? '#fff' : 'rgba(255,255,255,0.58)',
             }}
           >
-            <Pin size={11} /> Избранное ({pinnedTracks.length})
+            <Pin size={11} /> {isEn ? 'Pinned' : 'Избранное'} ({pinnedTracks.length})
           </button>
           <button
             onClick={() => setTab('recent')}
@@ -95,12 +99,12 @@ export const TrackDock: React.FC<TrackDockProps> = ({
               color: tab === 'recent' ? '#fff' : 'rgba(255,255,255,0.58)',
             }}
           >
-            <History size={11} /> История ({recentTracks.length})
+            <History size={11} /> {isEn ? 'Recent' : 'История'} ({recentTracks.length})
           </button>
         </div>
 
         <button
-          title="Найти и добавить трек"
+          title={isEn ? 'Find & add track' : 'Найти и добавить трек'}
           onClick={onOpenSearch}
           className="icon-circle-btn"
           style={{ width: 28, height: 28, flexShrink: 0 }}
@@ -126,8 +130,8 @@ export const TrackDock: React.FC<TrackDockProps> = ({
             }}
           >
             {tab === 'pinned'
-              ? 'Список пуст. Нажми +, чтобы добавить треки, или сохрани текущий в плеере.'
-              : 'Включи музыку в любом плеере — история появится сама.'}
+              ? (isEn ? 'List is empty. Click + to add tracks or pin the current song in the player.' : 'Список пуст. Нажми +, чтобы добавить треки, или сохрани текущий в плеере.')
+              : (isEn ? 'Play music in any player — recent tracks appear here automatically.' : 'Включи музыку в любом плеере — история появится сама.')}
           </div>
         ) : (
           list.slice(0, 12).map((track) => {
@@ -176,13 +180,13 @@ export const TrackDock: React.FC<TrackDockProps> = ({
                     {track.title}
                   </div>
                   <div style={{ fontSize: 10.5, color: 'rgba(255,255,255,0.54)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {track.artist || 'Неизвестный артист'}
+                    {track.artist || (isEn ? 'Unknown artist' : 'Неизвестный артист')}
                   </div>
                 </div>
 
                 {tab === 'recent' ? (
                   <button
-                    title="Добавить в избранное"
+                    title={isEn ? 'Pin to favorites' : 'Добавить в избранное'}
                     onClick={(e) => {
                       e.stopPropagation();
                       onPinTrack(track);
@@ -194,7 +198,7 @@ export const TrackDock: React.FC<TrackDockProps> = ({
                   </button>
                 ) : (
                   <button
-                    title="Открыть в YT Music"
+                    title={isEn ? 'Open in YT Music' : 'Открыть в YT Music'}
                     onClick={(e) => {
                       e.stopPropagation();
                       onPlayTrack(track, 'ytmusic');

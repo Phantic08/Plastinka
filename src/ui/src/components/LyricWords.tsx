@@ -41,13 +41,12 @@ export const LyricWords: React.FC<LyricWordsProps> = ({
     <>
       {line.words.map((w, i) => {
         const wordDur = Math.max(55, w.endMs - w.timeMs);
-        const isFast = wordDur < 260;
-        const leadPos = positionMs + (isFast ? 95 : 65);
+        const isFast = wordDur < 240;
 
         if (wordMode === 'word') {
-          const isStarted = leadPos >= w.timeMs;
-          const isActiveNow = isStarted && leadPos < w.endMs + 40;
-          const isPast = leadPos >= w.endMs + 40;
+          const isStarted = positionMs >= w.timeMs;
+          const isActiveNow = isStarted && positionMs < w.endMs + 25;
+          const isPast = positionMs >= w.endMs + 25;
 
           return (
             <span
@@ -65,7 +64,7 @@ export const LyricWords: React.FC<LyricWordsProps> = ({
                   : isPast
                     ? `0 0 ${Math.round(10 * glowStrength)}px rgba(${accentRgb}, 0.24), 0 2px 10px rgba(0,0,0,0.45)`
                     : 'none',
-                transition: 'color 0.065s ease-out, opacity 0.065s ease-out, text-shadow 0.09s ease-out',
+                transition: 'color 0.05s ease-out, opacity 0.05s ease-out, text-shadow 0.08s ease-out',
               }}
             >
               {w.text}
@@ -73,9 +72,9 @@ export const LyricWords: React.FC<LyricWordsProps> = ({
           );
         }
 
-        // Default 'smooth': liquid left-to-right gradient fill through each word (reaches crisp 100% cleanly on fast rap!)
-        const progress = Math.max(0, Math.min(1, (leadPos - w.timeMs) / wordDur));
-        const isReached = progress >= 0.90;
+        // Exact RAF-driven left-to-right liquid fill through each word (0ms hack offset!)
+        const progress = Math.max(0, Math.min(1, (positionMs - w.timeMs) / wordDur));
+        const isReached = progress >= 0.96;
         const isSweeping = progress > 0 && !isReached;
 
         const pct = Math.round(progress * 100);

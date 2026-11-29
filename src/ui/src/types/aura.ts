@@ -1,3 +1,4 @@
+export type UiLanguage = 'ru' | 'en';
 export type MonitorMode = 'all' | 'primary' | 'single';
 export type DesktopMode = 'wallpaper' | 'overlay';
 export type PreferredLauncher = 'builtin' | 'ytmusic';
@@ -6,7 +7,16 @@ export type VinylCenterColorMode = 'accent' | 'windows' | 'custom' | 'cover';
 export type BackgroundStyle = 'carbon' | 'aura' | 'obsidian' | 'custom';
 export type BgEffect = 'none' | 'dust' | 'stars' | 'rain' | 'orbs' | 'waves' | 'grid';
 export type BgPattern = 'none' | 'dots' | 'grid' | 'noise' | 'vignette';
-export type LyricsStyle = 'editorial' | 'kinetic' | 'karaoke' | 'chat' | 'code' | 'off';
+export type LyricsStyle =
+  | 'editorial'
+  | 'kinetic'
+  | 'karaoke'
+  | 'chat'
+  | 'code'
+  | 'poster'
+  | 'typewriter'
+  | 'scatter'
+  | 'off';
 export type LyricsWordMode = 'smooth' | 'word' | 'line';
 export type VisualizerStyle = 'vinyl' | 'cassette' | 'cd' | 'orb' | 'radial' | 'bars' | 'off';
 export type EdgeGlowStyle =
@@ -59,6 +69,7 @@ export interface SavedPreset {
 
 export interface AppConfig {
   activePresetId: string;
+  language?: UiLanguage;
   monitorMode: MonitorMode;
   selectedMonitorId: string;
   desktopMode: DesktopMode;

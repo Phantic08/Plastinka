@@ -20,6 +20,7 @@ import { hostApi, isWebViewHost, subscribeHostMessages } from './bridge/hostBrid
 import { extractPaletteFromImage, hexToRgbString } from './utils/colorExtract';
 import { computeSafeSlots } from './utils/layoutEngine';
 import { BUILTIN_PRESETS, DEFAULT_CONFIG, EMPTY_MEDIA, extractPresetSnapshot } from './utils/presets';
+import { getLocale, resolveLang } from './utils/i18n';
 import { BackgroundStage } from './components/BackgroundStage';
 import { EdgeGlow } from './components/EdgeGlow';
 import { VinylStage } from './components/VinylStage';
@@ -418,8 +419,11 @@ export const App: React.FC = () => {
     });
   };
 
+  const lang = resolveLang(config.language);
+  const t = getLocale(lang);
+
   const handleCycleLyrics = () => {
-    const order: LyricsStyle[] = ['editorial', 'kinetic', 'karaoke', 'chat', 'code', 'off'];
+    const order: LyricsStyle[] = ['editorial', 'kinetic', 'karaoke', 'chat', 'code', 'poster', 'typewriter', 'scatter', 'off'];
     const next = order[(order.indexOf(config.lyricsStyle) + 1) % order.length];
     updateConfig({ lyricsStyle: next });
   };
@@ -440,13 +444,6 @@ export const App: React.FC = () => {
     } else {
       updateConfig({ lyricsOffsetMs: (config.lyricsOffsetMs || 0) + deltaMs });
     }
-  };
-
-  const handleResetTrackOffset = () => {
-    if (!media.trackKey) return;
-    const copy = { ...(config.trackOffsetsMs ?? {}) };
-    delete copy[media.trackKey];
-    updateConfig({ trackOffsetsMs: copy });
   };
 
   const isPinnedCurrent = useMemo(
@@ -506,7 +503,7 @@ export const App: React.FC = () => {
       {config.showClock && (
         <DraggableWidget
           id="clock"
-          label="Часы"
+          label={t.widgetClock}
           editMode={editMode}
           defaultPos={slots.clock.pos}
           savedPos={config.widgetPositions.clock}
@@ -518,7 +515,7 @@ export const App: React.FC = () => {
           onResize={handleWidgetResize}
           onHide={() => updateConfig({ showClock: false })}
         >
-          <ClockWidget accentRgb={activeAccentRgb} styleMode={config.clockStyle} />
+          <ClockWidget accentRgb={activeAccentRgb} styleMode={config.clockStyle} lang={lang} />
         </DraggableWidget>
       )}
 
@@ -526,7 +523,7 @@ export const App: React.FC = () => {
       {config.visualizerStyle !== 'off' && (
         <DraggableWidget
           id="visualizer"
-          label="Пластинка"
+          label={t.widgetVisualizer}
           editMode={editMode}
           defaultPos={slots.visualizer.pos}
           savedPos={config.widgetPositions.visualizer}
@@ -566,7 +563,7 @@ export const App: React.FC = () => {
       {config.showTrackDock && (
         <DraggableWidget
           id="trackDock"
-          label="Список треков"
+          label={t.widgetTrackDock}
           editMode={editMode}
           defaultPos={slots.trackDock.pos}
           savedPos={config.widgetPositions.trackDock}
@@ -586,6 +583,7 @@ export const App: React.FC = () => {
             loadingTrackId={loadingTrackId}
             accentHex={activeAccentHex}
             accentRgb={activeAccentRgb}
+            lang={lang}
             onPlayTrack={handlePlayTrack}
             onPinTrack={handlePinTrack}
             onOpenSearch={() => {
@@ -596,48 +594,68 @@ export const App: React.FC = () => {
         </DraggableWidget>
       )}
 
-      {/* Synced Lyrics (isolated 100ms clock!) */}
-      {config.lyricsStyle !== 'off' && (
-        <DraggableWidget
-          id="lyrics"
-          label="Текст песни"
-          editMode={editMode}
-          defaultPos={slots.lyrics.pos}
-          savedPos={config.widgetPositions.lyrics}
-          autoScale={slots.lyrics.autoScale}
-          userScale={getWidgetMeta('lyrics').scale}
-          userOpacity={getWidgetMeta('lyrics').opacity}
-          safeArea={safeArea}
-          zIndex={16}
-          onMove={handleWidgetMove}
-          onResize={handleWidgetResize}
-          onHide={() => updateConfig({ lyricsStyle: 'off' })}
-        >
-          <LyricsContainer
-            styleMode={config.lyricsStyle}
-            wordMode={config.lyricsWordMode || 'smooth'}
-            media={media}
-            lyrics={lyrics}
-            lyricsLoading={lyricsLoading}
-            lyricsAligning={lyricsAligning}
-            paused={paused}
-            offsetMs={activeTrackOffsetMs}
-            sizeScale={config.lyricsSize}
-            accentHex={activeAccentHex}
-            accentRgb={activeAccentRgb}
-            karaokeMaxHeightPx={karaokeMaxHeightPx}
-            onSeek={(ms) => hostApi.mediaControl('seek', ms)}
-            onRetryLyrics={(q) => hostApi.retryLyrics(q)}
-            onNudgeOffset={handleNudgeLyricsOffset}
-          />
-        </DraggableWidget>
+      {/* Synced Lyrics: Full-Screen Scatter renders directly on root viewport; all other styles stay draggable */}
+      {config.lyricsStyle === 'scatter' ? (
+        <LyricsContainer
+          styleMode="scatter"
+          wordMode={config.lyricsWordMode || 'smooth'}
+          media={media}
+          lyrics={lyrics}
+          lyricsLoading={lyricsLoading}
+          lyricsAligning={lyricsAligning}
+          paused={paused}
+          offsetMs={activeTrackOffsetMs}
+          sizeScale={config.lyricsSize * getWidgetMeta('lyrics').scale}
+          accentHex={activeAccentHex}
+          accentRgb={activeAccentRgb}
+          karaokeMaxHeightPx={karaokeMaxHeightPx}
+          onSeek={(ms) => hostApi.mediaControl('seek', ms)}
+          onRetryLyrics={(q) => hostApi.retryLyrics(q)}
+          onNudgeOffset={handleNudgeLyricsOffset}
+        />
+      ) : (
+        config.lyricsStyle !== 'off' && (
+          <DraggableWidget
+            id="lyrics"
+            label={t.widgetLyrics}
+            editMode={editMode}
+            defaultPos={slots.lyrics.pos}
+            savedPos={config.widgetPositions.lyrics}
+            autoScale={slots.lyrics.autoScale}
+            userScale={getWidgetMeta('lyrics').scale}
+            userOpacity={getWidgetMeta('lyrics').opacity}
+            safeArea={safeArea}
+            zIndex={16}
+            onMove={handleWidgetMove}
+            onResize={handleWidgetResize}
+            onHide={() => updateConfig({ lyricsStyle: 'off' })}
+          >
+            <LyricsContainer
+              styleMode={config.lyricsStyle}
+              wordMode={config.lyricsWordMode || 'smooth'}
+              media={media}
+              lyrics={lyrics}
+              lyricsLoading={lyricsLoading}
+              lyricsAligning={lyricsAligning}
+              paused={paused}
+              offsetMs={activeTrackOffsetMs}
+              sizeScale={config.lyricsSize}
+              accentHex={activeAccentHex}
+              accentRgb={activeAccentRgb}
+              karaokeMaxHeightPx={karaokeMaxHeightPx}
+              onSeek={(ms) => hostApi.mediaControl('seek', ms)}
+              onRetryLyrics={(q) => hostApi.retryLyrics(q)}
+              onNudgeOffset={handleNudgeLyricsOffset}
+            />
+          </DraggableWidget>
+        )
       )}
 
       {/* Floating Player (Full / Compact / Bar) */}
       {config.showFloatingPlayer && (
         <DraggableWidget
           id="player"
-          label="Плеер"
+          label={t.widgetPlayer}
           editMode={editMode}
           defaultPos={slots.player.pos}
           savedPos={config.widgetPositions.player}
@@ -657,6 +675,7 @@ export const App: React.FC = () => {
             accentHex={activeAccentHex}
             accentRgb={activeAccentRgb}
             lyricsStyle={config.lyricsStyle}
+            lang={lang}
             isPinnedCurrent={isPinnedCurrent}
             builtinVolume={config.builtinVolume}
             onControl={(action, posMs) => inHost && hostApi.mediaControl(action, posMs)}
@@ -665,9 +684,6 @@ export const App: React.FC = () => {
               if (inHost) hostApi.selectSession(sid);
             }}
             onCycleLyrics={handleCycleLyrics}
-            trackOffsetMs={activeTrackPersonalOffsetMs}
-            onNudgeTrackOffset={handleNudgeLyricsOffset}
-            onResetTrackOffset={handleResetTrackOffset}
             onPinCurrent={handlePinCurrent}
             onOpenSearch={() => {
               if (!editMode && inHost) hostApi.setEditMode(true);
@@ -686,7 +702,7 @@ export const App: React.FC = () => {
       {config.showWeather && (
         <DraggableWidget
           id="weather"
-          label="Погода"
+          label={t.widgetWeather}
           editMode={editMode}
           defaultPos={slots.weather.pos}
           savedPos={config.widgetPositions.weather}
@@ -699,7 +715,7 @@ export const App: React.FC = () => {
           onResize={handleWidgetResize}
           onHide={() => updateConfig({ showWeather: false })}
         >
-          <WeatherWidget weather={weather} accentHex={activeAccentHex} />
+          <WeatherWidget weather={weather} accentHex={activeAccentHex} lang={lang} />
         </DraggableWidget>
       )}
 
@@ -707,7 +723,7 @@ export const App: React.FC = () => {
       {config.showSystemStats && (
         <DraggableWidget
           id="sysStats"
-          label="Нагрузка ПК"
+          label={t.widgetSysStats}
           editMode={editMode}
           defaultPos={slots.sysStats.pos}
           savedPos={config.widgetPositions.sysStats}
@@ -725,15 +741,16 @@ export const App: React.FC = () => {
             monitorIndex={monitorIndex}
             totalMonitors={monitors.length}
             accentHex={activeAccentHex}
+            lang={lang}
           />
         </DraggableWidget>
       )}
 
-      {/* New Studio VU Signal Meter Widget */}
+      {/* Studio VU Signal Meter Widget */}
       {config.showVuMeter && (
         <DraggableWidget
           id="vuMeter"
-          label="Уровень звука"
+          label={t.widgetVuMeter}
           editMode={editMode}
           defaultPos={slots.vuMeter.pos}
           savedPos={config.widgetPositions.vuMeter}
@@ -779,21 +796,21 @@ export const App: React.FC = () => {
         >
           <Monitor size={14} color={activeAccentHex} />
           <span style={{ fontSize: 12, fontWeight: 600 }}>
-            Перетаскивай виджеты, тяни за уголок для размера или жми × чтобы скрыть
+            {t.editBannerText}
           </span>
           <button
             className={`aura-btn ${drawerOpen ? 'aura-btn-accent' : ''}`}
             style={{ padding: '4px 9px', borderRadius: 999 }}
             onClick={() => setDrawerOpen((v) => !v)}
           >
-            <SlidersHorizontal size={11} /> {drawerOpen ? 'Скрыть панель' : 'Панель'}
+            <SlidersHorizontal size={11} /> {drawerOpen ? t.hidePanel : t.showPanel}
           </button>
           <button
             className="aura-btn"
             style={{ padding: '4px 9px', borderRadius: 999 }}
             onClick={() => updateConfig({ widgetPositions: {}, widgetSettings: {} })}
           >
-            <RotateCcw size={11} /> Сбросить
+            <RotateCcw size={11} /> {t.reset}
           </button>
           <button
             className="aura-btn aura-btn-accent"
@@ -804,7 +821,7 @@ export const App: React.FC = () => {
               if (inHost) hostApi.setEditMode(false);
             }}
           >
-            <Pin size={12} /> Готово
+            <Pin size={12} /> {t.done}
           </button>
         </div>
       )}
@@ -854,6 +871,7 @@ export const App: React.FC = () => {
         searching={searching}
         hasYtDlp={hasYtDlp}
         accentHex={activeAccentHex}
+        lang={lang}
         onClose={() => setSpotlightOpen(false)}
         onSearch={handleSearch}
         onPlay={handlePlayTrack}
