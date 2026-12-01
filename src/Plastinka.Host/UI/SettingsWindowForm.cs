@@ -37,6 +37,7 @@ public sealed class SettingsWindowForm : Form
     public event Action<SettingsWindowForm, ClientCommand>? CommandReceived;
     public event Action<SettingsWindowForm>? Ready;
     public event Action? HiddenToTray;
+    public event Action? MinimizedToTaskbar;
 
     public SettingsWindowForm(
         CoreWebView2Environment webViewEnv,
@@ -51,11 +52,11 @@ public sealed class SettingsWindowForm : Form
 
         Text = "Plastinka";
         Icon = _bigIcon;
-        Width = 532;
-        Height = 740;
-        MinimumSize = new Size(460, 580);
+        Width = 760;
+        Height = 585;
+        MinimumSize = new Size(640, 480);
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.FromArgb(10, 12, 18);
+        BackColor = Color.FromArgb(13, 14, 17);
         ForeColor = Color.White;
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = false;
@@ -64,7 +65,7 @@ public sealed class SettingsWindowForm : Form
         _webView = new WebView2
         {
             Dock = DockStyle.Fill,
-            DefaultBackgroundColor = Color.FromArgb(10, 12, 18)
+            DefaultBackgroundColor = Color.FromArgb(13, 14, 17)
         };
         Controls.Add(_webView);
 
@@ -86,6 +87,14 @@ public sealed class SettingsWindowForm : Form
             {
                 e.Cancel = true;
                 HideToTray();
+            }
+        };
+
+        Resize += (_, _) =>
+        {
+            if (WindowState == FormWindowState.Minimized)
+            {
+                MinimizedToTaskbar?.Invoke();
             }
         };
 
@@ -153,6 +162,21 @@ public sealed class SettingsWindowForm : Form
             WindowState = FormWindowState.Normal;
         BringToFront();
         Activate();
+    }
+
+    /// <summary>
+    /// Temporarily hides the Settings window during widget Edit Mode WITHOUT disposing WebView2
+    /// or collapsing into the system tray, so exiting Edit Mode restores it in 0ms!
+    /// </summary>
+    public void TemporaryHide()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(TemporaryHide); } catch { }
+            return;
+        }
+        Hide();
     }
 
     public void HideToTray()

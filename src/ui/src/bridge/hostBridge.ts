@@ -115,6 +115,7 @@ export const hostApi = {
   setAutoStart: (enabled: boolean) => postToHost('setAutoStart', { enabled }),
   pickBackgroundFile: () => postToHost('pickBackgroundFile'),
   pickLocalAudioFile: () => postToHost('pickLocalAudioFile'),
+  openExtensionFolder: () => postToHost('openExtensionFolder'),
   refreshWeather: () => postToHost('refreshWeather'),
   openUrl: (url: string) => postToHost('openUrl', { url }),
   setWallpaperPaused: (paused: boolean) => postToHost('setWallpaperPaused', { paused }),

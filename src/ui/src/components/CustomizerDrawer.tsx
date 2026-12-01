@@ -2,17 +2,15 @@ import React, { useState } from 'react';
 import {
   ArrowLeftRight,
   Check,
-  Disc3,
   FolderOpen,
   Layers,
+  LayoutGrid,
   Monitor,
   Music2,
   Palette,
   Pin,
   Plus,
   RotateCcw,
-  Sliders,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -51,8 +49,8 @@ const SwitchRow: React.FC<{ label: string; sub?: string; checked: boolean; onTog
 }) => (
   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
     <div>
-      <div style={{ fontSize: 12.5, fontWeight: 600, color: '#fff' }}>{label}</div>
-      {sub && <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)', marginTop: 1 }}>{sub}</div>}
+      <div style={{ fontSize: 12.5, fontWeight: 500, color: '#eceef2' }}>{label}</div>
+      {sub && <div style={{ fontSize: 11, color: '#7c828f', marginTop: 1 }}>{sub}</div>}
     </div>
     <button className="aura-switch" data-checked={checked ? 'true' : 'false'} onClick={onToggle}>
       <span className="aura-switch-thumb" />
@@ -71,8 +69,8 @@ const SliderRow: React.FC<{
 }> = ({ label, valueLabel, min, max, step, value, onChange }) => (
   <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-      <span style={{ color: 'rgba(255,255,255,0.82)', fontWeight: 500 }}>{label}</span>
-      <span style={{ color: 'rgba(255,255,255,0.55)', fontVariantNumeric: 'tabular-nums' }}>{valueLabel}</span>
+      <span style={{ color: '#c4c8d1', fontWeight: 500 }}>{label}</span>
+      <span style={{ color: '#7c828f', fontVariantNumeric: 'tabular-nums' }}>{valueLabel}</span>
     </div>
     <input
       type="range"
@@ -117,14 +115,16 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
 
   return (
     <div
-      className="glass-panel"
       style={{
         position: 'fixed',
         top: 66,
         ...(side === 'right' ? { right: 18 } : { left: 18 }),
         bottom: 58,
-        width: 356,
-        borderRadius: 22,
+        width: 340,
+        borderRadius: 12,
+        background: '#111216',
+        border: '1px solid rgba(255,255,255,0.08)',
+        boxShadow: '0 16px 40px rgba(0, 0, 0, 0.55)',
         zIndex: 60,
         display: 'flex',
         flexDirection: 'column',
@@ -133,50 +133,47 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
     >
       <div
         style={{
-          padding: '13px 15px',
-          borderBottom: '1px solid rgba(255,255,255,0.08)',
+          padding: '12px 14px',
+          borderBottom: '1px solid rgba(255,255,255,0.065)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 8,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Sparkles size={16} color="var(--accent)" />
-          <div>
-            <div style={{ fontSize: 13.5, fontWeight: 700 }}>{t.drawerTitle}</div>
-            <div style={{ fontSize: 10.5, color: 'rgba(255,255,255,0.52)' }}>{t.drawerSub}</div>
-          </div>
+        <div>
+          <div style={{ fontSize: 13.5, fontWeight: 600, color: '#f3f4f6' }}>{t.drawerTitle}</div>
+          <div style={{ fontSize: 11, color: '#7c828f' }}>{t.drawerSub}</div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          <div className="lang-pill">
-            <button className="lang-pill-btn" data-active={lang === 'ru' ? 'true' : 'false'} onClick={() => onChangeConfig({ language: 'ru' })}>
+          <div className="pref-lang">
+            <button className="pref-lang-btn" data-active={lang === 'ru' ? 'true' : 'false'} onClick={() => onChangeConfig({ language: 'ru' })}>
               RU
             </button>
-            <button className="lang-pill-btn" data-active={lang === 'en' ? 'true' : 'false'} onClick={() => onChangeConfig({ language: 'en' })}>
+            <button className="pref-lang-btn" data-active={lang === 'en' ? 'true' : 'false'} onClick={() => onChangeConfig({ language: 'en' })}>
               EN
             </button>
           </div>
           <button
             title={side === 'right' ? t.movePanelLeft : t.movePanelRight}
             onClick={() => setSide((s) => (s === 'right' ? 'left' : 'right'))}
-            className="icon-circle-btn"
-            style={{ width: 27, height: 27 }}
+            className="pref-btn-ghost"
+            style={{ padding: 5 }}
           >
-            <ArrowLeftRight size={12} />
+            <ArrowLeftRight size={13} />
           </button>
-          <button title={t.collapsePanel} onClick={onClose} className="icon-circle-btn" style={{ width: 27, height: 27 }}>
-            <X size={13} />
+          <button title={t.collapsePanel} onClick={onClose} className="pref-btn-ghost" style={{ padding: 5 }}>
+            <X size={14} />
           </button>
         </div>
       </div>
 
-      <div style={{ padding: '8px 12px', borderBottom: '1px solid rgba(255,255,255,0.07)' }}>
-        <div className="studio-seg-bar" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
+      <div style={{ padding: '8px 10px', borderBottom: '1px solid rgba(255,255,255,0.065)' }}>
+        <div className="pref-seg" style={{ width: '100%', gridTemplateColumns: 'repeat(4, 1fr)' }}>
           {(
             [
               ['style', t.tabStyle, Palette],
-              ['widgets', t.tabWidgets, Sliders],
+              ['widgets', t.tabWidgets, LayoutGrid],
               ['tracks', t.tabTracks, Music2],
               ['monitors', t.tabSystem, Monitor],
             ] as const
@@ -184,9 +181,9 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
             <button
               key={key}
               onClick={() => setTab(key)}
-              className="studio-seg-btn"
+              className="pref-seg-btn"
               data-active={tab === key ? 'true' : 'false'}
-              style={{ flexDirection: 'column', gap: 3, padding: '6px 4px', fontSize: 10.5 }}
+              style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3, padding: '6px 4px', fontSize: 10.5 }}
             >
               <Icon size={13} />
               {label}
@@ -198,95 +195,60 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
       <div className="aura-scroll" style={{ flex: 1, overflowY: 'auto', padding: 14, display: 'flex', flexDirection: 'column', gap: 14 }}>
         {tab === 'style' && (
           <>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
               {BUILTIN_PRESETS.map((p) => (
                 <button
                   key={p.id}
                   onClick={() => onApplyPreset(p.id)}
                   style={{
                     textAlign: 'left',
-                    borderRadius: 12,
-                    padding: 9,
+                    borderRadius: 8,
+                    padding: 8,
                     cursor: 'pointer',
-                    border: config.activePresetId === p.id ? '1.5px solid var(--accent)' : '1px solid rgba(255,255,255,0.1)',
-                    background: 'rgba(255,255,255,0.04)',
-                    color: '#fff',
+                    border: config.activePresetId === p.id ? '1px solid var(--accent)' : '1px solid rgba(255,255,255,0.075)',
+                    background: config.activePresetId === p.id ? '#1e212b' : '#16181f',
+                    color: '#eceef2',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 5,
                   }}
                 >
-                  <div style={{ height: 22, borderRadius: 6, background: p.previewGradient }} />
-                  <div style={{ fontSize: 12, fontWeight: 700 }}>{t.presets[p.id]?.name ?? p.name}</div>
+                  <div style={{ height: 18, borderRadius: 4, background: p.previewGradient }} />
+                  <div style={{ fontSize: 12, fontWeight: 600 }}>{t.presets[p.id]?.name ?? p.name}</div>
                 </button>
               ))}
             </div>
 
             <div>
-              <div className="studio-section-title" style={{ marginBottom: 6 }}>{t.accentSection}</div>
+              <div className="pref-section-label">{t.accentSection}</div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
-                <button className={`aura-btn ${config.accentMode === 'windows' ? 'aura-btn-accent' : ''}`} onClick={() => onChangeConfig({ accentMode: 'windows' })}>
-                  <span style={{ width: 9, height: 9, borderRadius: '50%', background: windowsAccentColor }} />
+                <button className={`pref-btn ${config.accentMode === 'windows' ? 'pref-btn-active' : ''}`} onClick={() => onChangeConfig({ accentMode: 'windows' })}>
+                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: windowsAccentColor }} />
                   {t.accentWindows}
                 </button>
-                <button className={`aura-btn ${config.accentMode === 'custom' ? 'aura-btn-accent' : ''}`} onClick={() => onChangeConfig({ accentMode: 'custom' })}>
+                <button className={`pref-btn ${config.accentMode === 'custom' ? 'pref-btn-active' : ''}`} onClick={() => onChangeConfig({ accentMode: 'custom' })}>
                   {t.accentCustom}
                 </button>
-                <button className={`aura-btn ${config.accentMode === 'cover' ? 'aura-btn-accent' : ''}`} onClick={() => onChangeConfig({ accentMode: 'cover' })}>
+                <button className={`pref-btn ${config.accentMode === 'cover' ? 'pref-btn-active' : ''}`} onClick={() => onChangeConfig({ accentMode: 'cover' })}>
                   {t.accentCover}
                 </button>
               </div>
               {config.accentMode === 'custom' && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
-                  {['#ff6b35', '#ff3b6b', '#7c5cff', '#00b4d8', '#2de39b', '#ffd166'].map((hex) => (
+                  {['#ff6b35', '#ef4444', '#8b5cf6', '#06b6d4', '#22c55e', '#eab308'].map((hex) => (
                     <button
                       key={hex}
                       onClick={() => onChangeConfig({ accentColor: hex })}
-                      style={{ width: 22, height: 22, borderRadius: 7, background: hex, border: config.accentColor === hex ? '2px solid #fff' : 'none', cursor: 'pointer' }}
+                      style={{ width: 20, height: 20, borderRadius: '50%', background: hex, border: config.accentColor === hex ? '2px solid #fff' : 'none', cursor: 'pointer' }}
                     />
                   ))}
-                  <input type="color" value={config.accentColor} onChange={(e) => onChangeConfig({ accentColor: e.target.value })} style={{ width: 26, height: 24, border: 'none', background: 'transparent' }} />
+                  <input type="color" value={config.accentColor} onChange={(e) => onChangeConfig({ accentColor: e.target.value })} style={{ width: 24, height: 22, border: 'none', background: 'transparent' }} />
                 </div>
               )}
             </div>
 
             <div>
-              <div className="studio-section-title" style={{ marginBottom: 6 }}>
-                <Disc3 size={12} /> {t.vinylCenterSection}
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
-                {(
-                  [
-                    ['accent', t.vinylAccent],
-                    ['windows', t.vinylWindows],
-                    ['custom', t.vinylCustom],
-                    ['cover', t.vinylCover],
-                  ] as const
-                ).map(([m, lbl]) => (
-                  <button key={m} className={`aura-btn ${config.vinylCenterColorMode === m ? 'aura-btn-accent' : ''}`} onClick={() => onChangeConfig({ vinylCenterColorMode: m })}>
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-              {config.vinylCenterColorMode === 'custom' && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
-                  {['#ff6b35', '#e63946', '#8338ec', '#3a86ff', '#06d6a0', '#ffb703'].map((hex) => (
-                    <button
-                      key={hex}
-                      onClick={() => onChangeConfig({ vinylCenterColor: hex })}
-                      style={{ width: 22, height: 22, borderRadius: 7, background: hex, border: config.vinylCenterColor === hex ? '2px solid #fff' : 'none', cursor: 'pointer' }}
-                    />
-                  ))}
-                  <input type="color" value={config.vinylCenterColor} onChange={(e) => onChangeConfig({ vinylCenterColor: e.target.value })} style={{ width: 26, height: 24, border: 'none', background: 'transparent' }} />
-                </div>
-              )}
-              <div style={{ marginTop: 8 }}>
-                <SwitchRow label={t.vinylShowCover} checked={config.vinylShowCover} onToggle={() => onChangeConfig({ vinylShowCover: !config.vinylShowCover })} />
-              </div>
-            </div>
-
-            <div>
-              <div className="studio-section-title" style={{ marginBottom: 6 }}>{t.bgSection}</div>
+              <div className="pref-section-label">{t.bgSection}</div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
                 {(
                   [
@@ -298,61 +260,14 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
                 ).map(([k, lbl]) => (
                   <button
                     key={k}
-                    className={`aura-btn ${config.backgroundStyle === k ? 'aura-btn-accent' : ''}`}
+                    className={`pref-btn ${config.backgroundStyle === k ? 'pref-btn-active' : ''}`}
                     onClick={() => (k === 'custom' ? onPickBackground() : onChangeConfig({ backgroundStyle: k }))}
                   >
                     {k === 'custom' && <FolderOpen size={12} />} {lbl}
                   </button>
                 ))}
               </div>
-              <div style={{ fontSize: 10.5, fontWeight: 600, color: 'rgba(255,255,255,0.52)', marginTop: 8, marginBottom: 5 }}>{t.bgAtmosphere}</div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
-                {(
-                  [
-                    ['none', t.bgFxNone],
-                    ['dust', t.bgFxDust],
-                    ['stars', t.bgFxStars],
-                    ['rain', t.bgFxRain],
-                    ['orbs', t.bgFxOrbs],
-                    ['waves', t.bgFxWaves],
-                  ] as const
-                ).map(([fx, lbl]) => {
-                  const rawFx = config.bgEffect ?? (config.showAmbientDust ? 'dust' : 'none');
-                  const activeFx = rawFx === 'grid' ? 'waves' : rawFx;
-                  return (
-                    <button
-                      key={fx}
-                      className={`aura-btn ${activeFx === fx ? 'aura-btn-accent' : ''}`}
-                      style={{ padding: '5px 4px', fontSize: 11 }}
-                      onClick={() => onChangeConfig({ bgEffect: fx, showAmbientDust: fx !== 'none' })}
-                    >
-                      {lbl}
-                    </button>
-                  );
-                })}
-              </div>
-              <div style={{ fontSize: 10.5, fontWeight: 600, color: 'rgba(255,255,255,0.52)', marginTop: 8, marginBottom: 5 }}>{t.bgTexture}</div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
-                {(
-                  [
-                    ['none', t.bgPatNone],
-                    ['dots', t.bgPatDots],
-                    ['grid', t.bgPatGrid],
-                    ['noise', t.bgPatNoise],
-                    ['vignette', t.bgPatVignette],
-                  ] as const
-                ).map(([pat, lbl]) => (
-                  <button
-                    key={pat}
-                    className={`aura-btn ${(config.bgPattern ?? 'dots') === pat ? 'aura-btn-accent' : ''}`}
-                    style={{ padding: '5px 4px', fontSize: 11 }}
-                    onClick={() => onChangeConfig({ bgPattern: pat })}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-              <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <SliderRow label={t.bgDim} valueLabel={`${Math.round((config.bgDim ?? 0.45) * 100)}%`} min={0} max={0.9} step={0.05} value={config.bgDim ?? 0.45} onChange={(v) => onChangeConfig({ bgDim: v })} />
                 {(config.backgroundStyle === 'aura' || config.backgroundStyle === 'custom') && (
                   <SliderRow label={t.bgBlur} valueLabel={`${Math.round((config.bgBlur ?? 0.55) * 100)}%`} min={0} max={1} step={0.05} value={config.bgBlur ?? 0.55} onChange={(v) => onChangeConfig({ bgBlur: v })} />
@@ -376,14 +291,13 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
                   ).map(([s, lbl]) => {
                     const activeGlow = config.edgeGlowStyle === 'horizon' ? 'snake' : config.edgeGlowStyle;
                     return (
-                      <button key={s} className={`aura-btn ${activeGlow === s ? 'aura-btn-accent' : ''}`} onClick={() => onChangeConfig({ edgeGlowStyle: s })}>
+                      <button key={s} className={`pref-btn ${activeGlow === s ? 'pref-btn-active' : ''}`} onClick={() => onChangeConfig({ edgeGlowStyle: s })}>
                         {lbl}
                       </button>
                     );
                   })}
                 </div>
                 <SliderRow label={t.glowBrightness} valueLabel={`${Math.round(config.edgeGlowIntensity * 100)}%`} min={0.2} max={1.5} step={0.05} value={config.edgeGlowIntensity} onChange={(v) => onChangeConfig({ edgeGlowIntensity: v })} />
-                <SliderRow label={t.glowThickness} valueLabel={`${Math.round((config.edgeGlowThickness ?? 1.0) * 100)}%`} min={0.4} max={1.8} step={0.05} value={config.edgeGlowThickness ?? 1.0} onChange={(v) => onChangeConfig({ edgeGlowThickness: v })} />
               </>
             )}
           </>
@@ -391,43 +305,31 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
 
         {tab === 'widgets' && (
           <>
-            <div className="studio-section-title">{t.lyricsStyleSection}</div>
+            <div className="pref-section-label">{t.lyricsStyleSection}</div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
               {lyricsOptions.map((k) => (
-                <button key={k} className={`aura-btn ${config.lyricsStyle === k ? 'aura-btn-accent' : ''}`} onClick={() => onChangeConfig({ lyricsStyle: k })}>
+                <button key={k} className={`pref-btn ${config.lyricsStyle === k ? 'pref-btn-active' : ''}`} onClick={() => onChangeConfig({ lyricsStyle: k })}>
                   <span>{t.lyricsStyles[k].name}</span>
-                  {k === 'scatter' && <span className="badge-exp">{t.expBadge}</span>}
+                  {k === 'scatter' && <span className="pref-tag">{t.expBadge}</span>}
                 </button>
               ))}
             </div>
             {config.lyricsStyle !== 'off' && (
-              <>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
-                  {(
-                    [
-                      ['smooth', t.wordSmooth],
-                      ['word', t.wordByWord],
-                      ['line', t.wordByLine],
-                    ] as const
-                  ).map(([mode, lbl]) => (
-                    <button key={mode} className={`aura-btn ${(config.lyricsWordMode || 'smooth') === mode ? 'aura-btn-accent' : ''}`} onClick={() => onChangeConfig({ lyricsWordMode: mode })}>
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-                <SwitchRow label={t.aiAlignTitle} sub={t.aiAlignSub} checked={config.aiLyricsAlign !== false} onToggle={() => onChangeConfig({ aiLyricsAlign: !(config.aiLyricsAlign !== false) })} />
-              </>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
+                {(
+                  [
+                    ['smooth', t.wordSmooth],
+                    ['word', t.wordByWord],
+                    ['line', t.wordByLine],
+                  ] as const
+                ).map(([mode, lbl]) => (
+                  <button key={mode} className={`pref-btn ${(config.lyricsWordMode || 'smooth') === mode ? 'pref-btn-active' : ''}`} onClick={() => onChangeConfig({ lyricsWordMode: mode })}>
+                    {lbl}
+                  </button>
+                ))}
+              </div>
             )}
-            <SliderRow
-              label={t.globalSyncTitle}
-              valueLabel={`${config.lyricsOffsetMs >= 0 ? '+' : ''}${config.lyricsOffsetMs} ${t.msUnit}`}
-              min={-2500}
-              max={2500}
-              step={100}
-              value={config.lyricsOffsetMs}
-              onChange={(v) => onChangeConfig({ lyricsOffsetMs: Math.round(v) })}
-            />
-            <div className="studio-section-title">{t.widgetVisualizer}</div>
+            <div className="pref-section-label">{t.widgetVisualizer}</div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
               {(
                 [
@@ -440,19 +342,17 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
                   ['off', t.visHide],
                 ] as const
               ).map(([k, lbl]) => (
-                <button key={k} className={`aura-btn ${config.visualizerStyle === k ? 'aura-btn-accent' : ''}`} onClick={() => onChangeConfig({ visualizerStyle: k })}>
+                <button key={k} className={`pref-btn ${config.visualizerStyle === k ? 'pref-btn-active' : ''}`} onClick={() => onChangeConfig({ visualizerStyle: k })}>
                   {lbl}
                 </button>
               ))}
             </div>
-            <SliderRow label={t.vinylScale} valueLabel={`${Math.round(config.visualizerScale * 100)}%`} min={0.65} max={1.35} step={0.05} value={config.visualizerScale} onChange={(v) => onChangeConfig({ visualizerScale: v })} />
-            <SliderRow label={t.audioSensitivity} valueLabel={`${Math.round(config.visualizerSensitivity * 100)}%`} min={0.5} max={2.2} step={0.05} value={config.visualizerSensitivity} onChange={(v) => onChangeConfig({ visualizerSensitivity: v })} />
             <SwitchRow label={t.widgetTrackDock} checked={config.showTrackDock} onToggle={() => onChangeConfig({ showTrackDock: !config.showTrackDock })} />
             <SwitchRow label={t.widgetPlayer} checked={config.showFloatingPlayer} onToggle={() => onChangeConfig({ showFloatingPlayer: !config.showFloatingPlayer })} />
             <SwitchRow label={t.widgetClock} checked={config.showClock} onToggle={() => onChangeConfig({ showClock: !config.showClock })} />
             <SwitchRow label={t.widgetWeather} checked={config.showWeather} onToggle={() => onChangeConfig({ showWeather: !config.showWeather })} />
             <SwitchRow label={t.widgetSysStats} checked={config.showSystemStats} onToggle={() => onChangeConfig({ showSystemStats: !config.showSystemStats })} />
-            <button className="aura-btn" onClick={() => onChangeConfig({ widgetPositions: {} })}>
+            <button className="pref-btn" onClick={() => onChangeConfig({ widgetPositions: {} })}>
               <RotateCcw size={13} /> {t.resetPositions}
             </button>
           </>
@@ -462,11 +362,11 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
           <>
             {media.sessions.length > 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                <button className={`aura-btn ${config.selectedSessionId === 'auto' ? 'aura-btn-accent' : ''}`} style={{ justifyContent: 'flex-start' }} onClick={() => onSelectSession('auto')}>
+                <button className={`pref-btn ${config.selectedSessionId === 'auto' ? 'pref-btn-active' : ''}`} style={{ justifyContent: 'flex-start' }} onClick={() => onSelectSession('auto')}>
                   {t.autoActivePlayer}
                 </button>
                 {media.sessions.map((s) => (
-                  <button key={s.id} className={`aura-btn ${s.isActive && config.selectedSessionId !== 'auto' ? 'aura-btn-accent' : ''}`} style={{ justifyContent: 'space-between' }} onClick={() => onSelectSession(s.id)}>
+                  <button key={s.id} className={`pref-btn ${s.isActive && config.selectedSessionId !== 'auto' ? 'pref-btn-active' : ''}`} style={{ justifyContent: 'space-between' }} onClick={() => onSelectSession(s.id)}>
                     <span>{s.appName}</span>
                     <span style={{ fontSize: 10.5, opacity: 0.65 }}>{s.status}</span>
                   </button>
@@ -474,16 +374,16 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
               </div>
             )}
             <div style={{ display: 'flex', gap: 6 }}>
-              <button className="aura-btn aura-btn-accent" style={{ flex: 1 }} onClick={onOpenSearch}><Plus size={12} /> {t.searchMusic}</button>
-              <button className="aura-btn" onClick={onPickLocalAudio}><FolderOpen size={12} /> {t.addMp3}</button>
+              <button className="pref-btn pref-btn-active" style={{ flex: 1 }} onClick={onOpenSearch}><Plus size={12} /> {t.searchMusic}</button>
+              <button className="pref-btn" onClick={onPickLocalAudio}><FolderOpen size={12} /> {t.addMp3}</button>
             </div>
             {config.pinnedTracks.map((tr) => (
-              <div key={tr.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '7px 9px', borderRadius: 10, background: 'rgba(255,255,255,0.04)' }}>
+              <div key={tr.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '7px 9px', borderRadius: 8, background: '#17191f' }}>
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tr.title}</div>
-                  <div style={{ fontSize: 10.5, opacity: 0.55 }}>{tr.artist}</div>
+                  <div style={{ fontSize: 12, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tr.title}</div>
+                  <div style={{ fontSize: 10.5, color: '#7c828f' }}>{tr.artist}</div>
                 </div>
-                <button className="icon-circle-btn" style={{ width: 24, height: 24 }} onClick={() => onUnpinTrack(tr.id)}><Trash2 size={11} /></button>
+                <button className="pref-btn-ghost" style={{ padding: 4 }} onClick={() => onUnpinTrack(tr.id)}><Trash2 size={12} /></button>
               </div>
             ))}
           </>
@@ -491,36 +391,42 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
 
         {tab === 'monitors' && (
           <>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <button className={`aura-btn ${config.monitorMode === 'all' ? 'aura-btn-accent' : ''}`} style={{ justifyContent: 'space-between' }} onClick={() => onSetMonitors('all', '')}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <button className={`pref-btn ${config.monitorMode === 'all' ? 'pref-btn-active' : ''}`} style={{ justifyContent: 'space-between' }} onClick={() => onSetMonitors('all', '')}>
                 <span>{t.monitorsAll}</span>{config.monitorMode === 'all' && <Check size={13} />}
               </button>
-              <button className={`aura-btn ${config.monitorMode === 'primary' ? 'aura-btn-accent' : ''}`} style={{ justifyContent: 'space-between' }} onClick={() => onSetMonitors('primary', '')}>
+              <button className={`pref-btn ${config.monitorMode === 'primary' ? 'pref-btn-active' : ''}`} style={{ justifyContent: 'space-between' }} onClick={() => onSetMonitors('primary', '')}>
                 <span>{t.monitorsPrimary}</span>{config.monitorMode === 'primary' && <Check size={13} />}
               </button>
               {monitors.map((m) => (
-                <button key={m.id} className={`aura-btn ${config.monitorMode === 'single' && config.selectedMonitorId === m.id ? 'aura-btn-accent' : ''}`} style={{ justifyContent: 'space-between' }} onClick={() => onSetMonitors('single', m.id)}>
-                  <span>{m.name}</span><span style={{ opacity: 0.65 }}>{m.width}×{m.height}</span>
+                <button key={m.id} className={`pref-btn ${config.monitorMode === 'single' && config.selectedMonitorId === m.id ? 'pref-btn-active' : ''}`} style={{ justifyContent: 'space-between' }} onClick={() => onSetMonitors('single', m.id)}>
+                  <span>{m.name}</span><span style={{ color: '#7c828f' }}>{m.width}×{m.height}</span>
                 </button>
               ))}
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <button className={`aura-btn ${config.desktopMode === 'wallpaper' ? 'aura-btn-accent' : ''}`} style={{ justifyContent: 'flex-start' }} onClick={() => onSetDesktopMode('wallpaper')}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <button className={`pref-btn ${config.desktopMode === 'wallpaper' ? 'pref-btn-active' : ''}`} style={{ justifyContent: 'flex-start' }} onClick={() => onSetDesktopMode('wallpaper')}>
                 <Layers size={13} /> {t.modeWallpaper}
               </button>
-              <button className={`aura-btn ${config.desktopMode === 'overlay' ? 'aura-btn-accent' : ''}`} style={{ justifyContent: 'flex-start' }} onClick={() => onSetDesktopMode('overlay')}>
+              <button className={`pref-btn ${config.desktopMode === 'overlay' ? 'pref-btn-active' : ''}`} style={{ justifyContent: 'flex-start' }} onClick={() => onSetDesktopMode('overlay')}>
                 <Layers size={13} /> {t.modeOverlay}
               </button>
             </div>
+            <SwitchRow
+              label={t.autoHideTaskbar}
+              sub={t.autoHideTaskbarSub}
+              checked={Boolean(config.autoHideTaskbar)}
+              onToggle={() => onChangeConfig({ autoHideTaskbar: !config.autoHideTaskbar })}
+            />
             <SwitchRow label={t.autoPauseFs} checked={config.autoPauseFullscreen} onToggle={() => onChangeConfig({ autoPauseFullscreen: !config.autoPauseFullscreen })} />
             <SwitchRow label={t.autoStartWin} checked={autoStart} onToggle={() => onSetAutoStart(!autoStart)} />
           </>
         )}
       </div>
 
-      <div style={{ padding: 12, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-        <button onClick={onPinToDesktop} className="aura-btn aura-btn-accent" style={{ width: '100%', padding: '10px 12px', fontWeight: 700 }}>
-          <Pin size={14} /> {t.pinToDesktop} (Esc)
+      <div style={{ padding: 10, borderTop: '1px solid rgba(255,255,255,0.065)' }}>
+        <button onClick={onPinToDesktop} className="pref-btn pref-btn-active" style={{ width: '100%', padding: '8px 12px', fontWeight: 600 }}>
+          <Pin size={13} /> {t.pinToDesktop} (Esc)
         </button>
       </div>
     </div>

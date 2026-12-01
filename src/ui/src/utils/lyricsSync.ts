@@ -4,8 +4,9 @@ export function computeLivePositionMs(media: MediaState, nowUnixMs: number): num
   if (!media.hasMedia) return 0;
   let pos = media.positionMs;
   if (media.status === 'Playing' && media.lastUpdatedUnixMs > 0) {
-    const delta = Math.max(0, nowUnixMs - media.lastUpdatedUnixMs);
-    pos += delta;
+    const rate = media.playbackRate && media.playbackRate > 0.2 ? media.playbackRate : 1;
+    const delta = Math.min(7_200_000, Math.max(0, nowUnixMs - media.lastUpdatedUnixMs));
+    pos += delta * rate;
   }
   if (media.durationMs > 0) {
     pos = Math.min(pos, media.durationMs);

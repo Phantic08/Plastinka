@@ -232,6 +232,7 @@ public sealed class DesktopSurfaceForm : Form
 
     public void ApplySurfaceMode(string mode)
     {
+        string prevMode = _currentMode;
         _currentMode = mode;
         if (_closing || IsDisposed || !IsHandleCreated) return;
 
@@ -262,6 +263,14 @@ public sealed class DesktopSurfaceForm : Form
                         DesktopWallpaperManager.DetachToFloatingMode(Handle, TargetScreen.Bounds, topmost: false);
                     }
                     break;
+            }
+
+            // Gently nudge WebView2 DComp visual tree when changing window parenting (instant, zero reload!)
+            if (prevMode != mode && _webViewReady && !_webView.IsDisposed && ClientSize.Width > 100)
+            {
+                _webView.Width = ClientSize.Width - 1;
+                _webView.Width = ClientSize.Width;
+                Invalidate(true);
             }
         }
         catch (Exception ex)

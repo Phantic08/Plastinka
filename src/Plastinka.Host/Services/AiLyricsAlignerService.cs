@@ -109,6 +109,7 @@ public sealed class AiLyricsAlignerService : IDisposable
         LyricsPayloadDto baseLyrics,
         string? liveWavPath,
         double liveClipStartPosMs,
+        string deviceMode,
         Action<LyricsPayloadDto>? onPartialResult,
         CancellationToken ct)
     {
@@ -134,6 +135,7 @@ public sealed class AiLyricsAlignerService : IDisposable
                 plainLyrics = baseLyrics.PlainLyrics ?? "",
                 liveWavPath = liveWavPath ?? "",
                 liveClipStartPosMs,
+                device = string.IsNullOrWhiteSpace(deviceMode) ? "gpu" : deviceMode,
                 allowSearch = true
             };
 
@@ -167,13 +169,19 @@ public sealed class AiLyricsAlignerService : IDisposable
                     continue;
 
                 bool isPartial = root.TryGetProperty("partial", out var partP) && partP.GetBoolean();
+                string devLbl = root.TryGetProperty("deviceLabel", out var devP) && devP.ValueKind == JsonValueKind.String
+                    ? devP.GetString() ?? ""
+                    : "";
+                bool usedGpu = devLbl.StartsWith("GPU", StringComparison.OrdinalIgnoreCase);
                 var dto = new LyricsPayloadDto
                 {
                     TrackKey = trackKey,
                     Found = true,
                     Synced = true,
                     HasWordTiming = true,
-                    Source = isPartial ? "AI по аудио (обновляется...)" : "AI по аудио (пословно)",
+                    Source = isPartial
+                        ? (usedGpu ? "AI GPU (обновляется...)" : "AI по аудио (обновляется...)")
+                        : (usedGpu ? "AI GPU (пословно)" : "AI по аудио (пословно)"),
                     Lines = alignedLines,
                     PlainLyrics = string.Join("\n", alignedLines.Select(l => l.Text))
                 };

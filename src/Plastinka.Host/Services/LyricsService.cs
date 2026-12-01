@@ -133,7 +133,7 @@ public sealed class LyricsService
         if (string.IsNullOrWhiteSpace(rawTitle) || IsNonSongPlaceholder(rawTitle, rawArtist))
             return new LyricsPayloadDto { TrackKey = trackKey, Found = false };
 
-        var cacheFile = Path.Combine(_cacheDir, "v15_" + HashKey(trackKey) + ".json");
+        var cacheFile = Path.Combine(_cacheDir, "v16_" + HashKey(trackKey) + ".json");
         if (!bypassCache)
         {
             try
@@ -244,21 +244,41 @@ public sealed class LyricsService
                 try { res = await doneTask; } catch { }
                 if (res is not { Found: true }) continue;
 
-                // 1. Apple Music TTML word-sync -> ULTIMATE GOLD STANDARD, return IMMEDIATELY (<250ms)!
+                // 1. Apple Music TTML word-sync -> ULTIMATE GOLD STANDARD, return IMMEDIATELY!
                 if (doneTask == appleTtmlTask && res.Synced && res.HasWordTiming && res.Lines.Count >= 3)
                     return SaveAndReturn(cacheFile, res);
 
-                // 2. Any other true word-by-word karaoke -> wait only 250ms max for Apple TTML if still running, else return immediately!
+                // 2. Other true word-by-word karaoke (LyricsPlus/QQ/Kugou/NetEase):
+                //    Give Apple TTML up to 1.8s to finish first so a slightly faster Kugou Chinese-master track
+                //    NEVER beats Apple Music's international studio master (e.g. Another Love +2.0s Kugou lag)!
                 if (res.Synced && res.HasWordTiming && res.Lines.Count >= 3)
                 {
                     if (!appleTtmlTask.IsCompleted)
                     {
-                        var appleCheck = await Task.WhenAny(appleTtmlTask, Task.Delay(250));
+                        var appleCheck = await Task.WhenAny(appleTtmlTask, Task.Delay(1800));
                         if (appleCheck == appleTtmlTask)
                         {
                             var aRes = await appleTtmlTask;
                             if (aRes is { Found: true, Synced: true, HasWordTiming: true, Lines.Count: >= 3 })
                                 return SaveAndReturn(cacheFile, aRes);
+                        }
+                    }
+
+                    // If this is Kugou/NetEase, cross-check against exact LRCLIB to detect & fix constant Chinese-master intro silence!
+                    if (doneTask == kugouTask || doneTask == neteaseTask)
+                    {
+                        var lrcRef = bestLineSynced
+                            ?? (exactTask.IsCompletedSuccessfully ? exactTask.Result : null)
+                            ?? (searchTask.IsCompletedSuccessfully ? searchTask.Result : null);
+                        if (lrcRef is null && !exactTask.IsCompleted)
+                        {
+                            var lrcWait = await Task.WhenAny(exactTask, searchTask, Task.Delay(700));
+                            if (lrcWait == exactTask && exactTask.IsCompletedSuccessfully) lrcRef = exactTask.Result;
+                            else if (lrcWait == searchTask && searchTask.IsCompletedSuccessfully) lrcRef = searchTask.Result;
+                        }
+                        if (lrcRef is { Found: true, Synced: true, Lines.Count: >= 4 })
+                        {
+                            ReconcileMasterIntroOffset(res, lrcRef);
                         }
                     }
                     return SaveAndReturn(cacheFile, res);
@@ -293,11 +313,21 @@ public sealed class LyricsService
             CompletedOrNull(ovhTask)
         };
 
-        // 1. TOP PRIORITY: True word-by-word karaoke
+        // 1. TOP PRIORITY: True word-by-word karaoke (Apple TTML -> LyricsPlus -> NetEase -> Kugou)
+        var lrcAnchor = bestLineSynced
+            ?? CompletedOrNull(exactTask)
+            ?? CompletedOrNull(searchTask);
         foreach (var candidate in completedAll)
         {
             if (candidate is { Found: true, Synced: true, HasWordTiming: true, Lines.Count: >= 3 })
+            {
+                if (lrcAnchor is { Found: true, Synced: true, Lines.Count: >= 4 } &&
+                    (candidate == CompletedOrNull(kugouTask) || candidate == CompletedOrNull(neteaseTask)))
+                {
+                    ReconcileMasterIntroOffset(candidate, lrcAnchor);
+                }
                 return SaveAndReturn(cacheFile, candidate);
+            }
         }
 
         // 2. Next: Verified line-synced lyrics
@@ -350,6 +380,71 @@ public sealed class LyricsService
         }
 
         return new LyricsPayloadDto { TrackKey = trackKey, Found = false };
+    }
+
+    /// <summary>
+    /// Detects constant streaming-master intro-silence shifts on Kugou/NetEase word tracks (e.g. +2.0s Chinese edition)
+    /// by comparing matching line starts against an exact-duration international LRCLIB master.
+    /// Applies ONLY when >= 4 matching lines show a tight constant offset (MAD <= 420ms, |median| >= 450ms).
+    /// </summary>
+    private static void ReconcileMasterIntroOffset(LyricsPayloadDto wordTrack, LyricsPayloadDto lrcRef)
+    {
+        if (wordTrack.Lines.Count < 4 || lrcRef.Lines.Count < 4) return;
+
+        static string LineKey(string s)
+        {
+            var sb = new StringBuilder(20);
+            foreach (char ch in s)
+            {
+                if (char.IsLetterOrDigit(ch))
+                {
+                    var low = char.ToLowerInvariant(ch);
+                    sb.Append(low == 'ё' ? 'е' : low);
+                    if (sb.Length >= 18) break;
+                }
+            }
+            return sb.ToString();
+        }
+
+        var refMap = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var rl in lrcRef.Lines)
+        {
+            var k = LineKey(rl.Text);
+            if (k.Length >= 6 && !refMap.ContainsKey(k))
+                refMap[k] = rl.TimeMs;
+        }
+
+        var deltas = new List<double>();
+        foreach (var wl in wordTrack.Lines)
+        {
+            var k = LineKey(wl.Text);
+            if (k.Length >= 6 && refMap.TryGetValue(k, out var refMs))
+            {
+                double d = refMs - wl.TimeMs;
+                if (Math.Abs(d) <= 12_000)
+                    deltas.Add(d);
+            }
+        }
+
+        if (deltas.Count < 4) return;
+        deltas.Sort();
+        double median = deltas[deltas.Count / 2];
+        var absDev = deltas.Select(d => Math.Abs(d - median)).OrderBy(v => v).ToList();
+        double mad = absDev[absDev.Count / 2];
+
+        if (mad <= 420.0 && Math.Abs(median) >= 450.0)
+        {
+            foreach (var ln in wordTrack.Lines)
+            {
+                ln.TimeMs = Math.Max(0, Math.Round(ln.TimeMs + median, 1));
+                ln.EndMs = Math.Max(ln.TimeMs + 120, Math.Round(ln.EndMs + median, 1));
+                foreach (var w in ln.Words)
+                {
+                    w.TimeMs = Math.Max(0, Math.Round(w.TimeMs + median, 1));
+                    w.EndMs = Math.Max(w.TimeMs + 45, Math.Round(w.EndMs + median, 1));
+                }
+            }
+        }
     }
 
     private LyricsPayloadDto SaveAndReturn(string cacheFile, LyricsPayloadDto dto)

@@ -1,10 +1,11 @@
 import React, { useMemo } from 'react';
-import type { LyricsPayload } from '../types/aura';
+import type { LyricsPayload, LyricsWordMode } from '../types/aura';
 import { findActiveLyricIndex } from '../utils/lyricsSync';
 
 interface TypewriterLyricsProps {
   lyrics: LyricsPayload | null;
   positionMs: number;
+  wordMode: LyricsWordMode;
   sizeScale: number;
   accentHex: string;
   accentRgb: string;
@@ -13,13 +14,14 @@ interface TypewriterLyricsProps {
 }
 
 /**
- * Frameless Nocturnal Minimal Typewriter lyrics mode:
- * Types out characters in exact sync with each word's vocal duration,
- * paired with a soft pulsing accent caret and gentle previous-line echo.
+ * Frameless Minimal Typewriter lyrics mode:
+ * - Honors exact word timings cleanly in `smooth` (char-by-char), `word` (whole words), and `line` modes.
+ * - Zero IDE chrome, crisp monospace rhythm, clean hairline progress bar.
  */
 export const TypewriterLyrics: React.FC<TypewriterLyricsProps> = ({
   lyrics,
   positionMs,
+  wordMode,
   sizeScale,
   accentHex,
   accentRgb,
@@ -54,7 +56,6 @@ export const TypewriterLyrics: React.FC<TypewriterLyricsProps> = ({
   const currentLine = activeIndex >= 0 ? lines[activeIndex] : null;
   const prevLine = activeIndex > 0 ? lines[activeIndex - 1] : null;
 
-  // Build exact character-typed slice synced to each word's [timeMs..endMs]
   let typedText = '';
   let lineProgress = 0;
 
@@ -62,24 +63,24 @@ export const TypewriterLyrics: React.FC<TypewriterLyricsProps> = ({
     const lineDur = Math.max(250, currentLine.endMs - currentLine.timeMs);
     lineProgress = Math.max(0, Math.min(1, (positionMs - currentLine.timeMs) / lineDur));
 
-    if (currentLine.words && currentLine.words.length > 0) {
+    if (wordMode === 'line' || !currentLine.words || currentLine.words.length === 0) {
+      const chars = Math.max(1, Math.ceil(currentLine.text.length * lineProgress));
+      typedText = wordMode === 'line' ? currentLine.text : currentLine.text.slice(0, chars);
+    } else {
       const parts: string[] = [];
       for (const w of currentLine.words) {
         if (positionMs < w.timeMs) break;
-        const wDur = Math.max(50, w.endMs - w.timeMs);
-        const p = Math.max(0, Math.min(1, (positionMs - w.timeMs) / wDur));
-        if (p >= 0.96) {
+        if (wordMode === 'word' || positionMs >= w.endMs) {
           parts.push(w.text);
-        } else {
-          const chars = Math.max(1, Math.ceil(w.text.length * p));
-          parts.push(w.text.slice(0, chars));
-          break;
+          continue;
         }
+        const wDur = Math.max(55, w.endMs - w.timeMs);
+        const p = Math.max(0, Math.min(1, (positionMs - w.timeMs) / wDur));
+        const chars = Math.max(1, Math.ceil(w.text.length * p));
+        parts.push(w.text.slice(0, chars));
+        break;
       }
       typedText = parts.join(' ');
-    } else {
-      const chars = Math.max(1, Math.ceil(currentLine.text.length * lineProgress));
-      typedText = currentLine.text.slice(0, chars);
     }
   }
 
@@ -94,7 +95,6 @@ export const TypewriterLyrics: React.FC<TypewriterLyricsProps> = ({
         pointerEvents: 'none',
       }}
     >
-      {/* Previous typed line faded gently above */}
       {prevLine && (
         <div
           style={{
@@ -110,7 +110,6 @@ export const TypewriterLyrics: React.FC<TypewriterLyricsProps> = ({
         </div>
       )}
 
-      {/* Active live-typed line */}
       <div
         style={{
           fontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
@@ -135,7 +134,6 @@ export const TypewriterLyrics: React.FC<TypewriterLyricsProps> = ({
         />
       </div>
 
-      {/* Minimal hairline rhythm bar */}
       <div
         style={{
           width: 140,
@@ -151,7 +149,6 @@ export const TypewriterLyrics: React.FC<TypewriterLyricsProps> = ({
             width: `${Math.round(lineProgress * 100)}%`,
             height: '100%',
             background: accentHex,
-            boxShadow: `0 0 10px ${accentHex}`,
           }}
         />
       </div>

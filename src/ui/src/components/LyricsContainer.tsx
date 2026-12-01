@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import type { LyricsPayload, LyricsStyle, LyricsWordMode, MediaState } from '../types/aura';
 import { usePlaybackClock } from '../utils/usePlaybackClock';
 import { EditorialLyrics } from './EditorialLyrics';
@@ -29,8 +30,9 @@ interface LyricsContainerProps {
 }
 
 /**
- * Self-contained 25ms-precision lyrics host so high-frequency word highlighting
- * NEVER triggers re-renders in App.tsx or other widgets!
+ * Self-contained 25ms-precision lyrics host.
+ * Stays mounted continuously across ALL style switches (including full-screen `scatter` via portal)
+ * so switching between lyrics designs NEVER resets or glitches the playback clock!
  */
 export const LyricsContainer: React.FC<LyricsContainerProps> = ({
   styleMode,
@@ -49,6 +51,8 @@ export const LyricsContainer: React.FC<LyricsContainerProps> = ({
   const syncedPosMs = Math.max(0, rawPosMs + offsetMs);
   // Strict trackKey guard: mathematically impossible for previous song's lyrics to ever show on a new track!
   const safeLyrics = lyrics && (!media.trackKey || !lyrics.trackKey || lyrics.trackKey === media.trackKey) ? lyrics : null;
+
+  if (styleMode === 'off') return null;
 
   if (styleMode === 'editorial') {
     return (
@@ -150,6 +154,7 @@ export const LyricsContainer: React.FC<LyricsContainerProps> = ({
       <TypewriterLyrics
         lyrics={safeLyrics}
         positionMs={syncedPosMs}
+        wordMode={wordMode}
         sizeScale={sizeScale}
         accentHex={accentHex}
         accentRgb={accentRgb}
@@ -160,14 +165,16 @@ export const LyricsContainer: React.FC<LyricsContainerProps> = ({
   }
 
   if (styleMode === 'scatter') {
-    return (
+    return createPortal(
       <ScatterLyrics
         lyrics={safeLyrics}
         positionMs={syncedPosMs}
+        wordMode={wordMode}
         sizeScale={sizeScale}
         accentHex={accentHex}
         accentRgb={accentRgb}
-      />
+      />,
+      document.body
     );
   }
 

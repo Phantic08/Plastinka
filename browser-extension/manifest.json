@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Plastinka — Music Bridge",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Streams millisecond-accurate hardware playback time, native player synced lyrics, and album cover from YouTube Music, YouTube, Yandex Music, and Spotify Web to Plastinka.",
   "host_permissions": [
     "http://127.0.0.1/*"

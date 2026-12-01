@@ -12,6 +12,7 @@ Plastinka Local AI Forced Aligner Service v2
 """
 
 import argparse
+import ctypes
 import gc
 import json
 import math
@@ -39,11 +40,14 @@ SECS_PER_FRAME = FRAME_RATIO / SAMPLE_RATE
 CHUNK_SEC = 12.0
 OVERLAP_SEC = 1.0
 CTC_ONSET_LEAD_MS = 45.0  # Compensates systematic CTC emission spike delay (~40-60ms after vocal attack)
-IDLE_UNLOAD_SEC = 120  # Free ONNX session after 2 min idle so RAM drops back to ~35MB!
+IDLE_UNLOAD_SEC = 120  # Free ONNX session after 2 min idle so RAM/VRAM drops back immediately!
 
 _model_lock = threading.Lock()
 _align_lock = threading.Lock()
 _session: Optional[ort.InferenceSession] = None
+_session_device_mode: str = ""
+_active_device_label: str = "CPU"
+_default_device_mode: str = "gpu"  # "gpu" | "auto" | "cpu"
 _vocab: Dict[str, int] = {}
 _blank_id: int = 0
 _uroman_inst: Optional[ur.Uroman] = None
@@ -62,14 +66,97 @@ def log(msg: str) -> None:
         pass
 
 
-def ensure_model_loaded() -> Tuple[ort.InferenceSession, Dict[str, int], int, ur.Uroman]:
-    global _session, _vocab, _blank_id, _uroman_inst, _last_used_mono
+def pick_best_dml_adapter() -> Tuple[int, str, int]:
+    """
+    Enumerates Windows DXGI adapters via built-in dxgi.dll (zero dependencies) so hybrid laptops
+    (e.g. Intel UHD + NVIDIA/AMD) automatically pick the discrete GPU instead of weak device_id=0!
+    Returns (device_id, adapter_name, dedicated_vram_mb).
+    """
+    if sys.platform != "win32":
+        return 0, "GPU", 0
+    try:
+        from ctypes import wintypes
+
+        class LUID(ctypes.Structure):
+            _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+        class DXGI_ADAPTER_DESC1(ctypes.Structure):
+            _fields_ = [
+                ("Description", wintypes.WCHAR * 128),
+                ("VendorId", wintypes.UINT),
+                ("DeviceId", wintypes.UINT),
+                ("SubSysId", wintypes.UINT),
+                ("Revision", wintypes.UINT),
+                ("DedicatedVideoMemory", ctypes.c_size_t),
+                ("DedicatedSystemMemory", ctypes.c_size_t),
+                ("SharedSystemMemory", ctypes.c_size_t),
+                ("AdapterLuid", LUID),
+                ("Flags", wintypes.UINT),
+            ]
+
+        class GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", ctypes.c_uint32),
+                ("Data2", ctypes.c_uint16),
+                ("Data3", ctypes.c_uint16),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        dxgi = ctypes.windll.dxgi
+        iid = GUID(0x770AAE78, 0xF26F, 0x4DBA, (ctypes.c_ubyte * 8)(0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87))
+        factory = ctypes.c_void_p()
+        if dxgi.CreateDXGIFactory1(ctypes.byref(iid), ctypes.byref(factory)) != 0 or not factory.value:
+            return 0, "GPU", 0
+
+        vtbl = ctypes.cast(ctypes.cast(factory, ctypes.POINTER(ctypes.c_void_p)).contents, ctypes.POINTER(ctypes.c_void_p))
+        enum_adapters1 = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.UINT, ctypes.POINTER(ctypes.c_void_p))(vtbl[12])
+        release_f = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])
+
+        best_idx, best_score, best_name, best_vram = 0, -1, "GPU", 0
+        idx = 0
+        while True:
+            adapter = ctypes.c_void_p()
+            if enum_adapters1(factory, idx, ctypes.byref(adapter)) != 0 or not adapter.value:
+                break
+            avtbl = ctypes.cast(ctypes.cast(adapter, ctypes.POINTER(ctypes.c_void_p)).contents, ctypes.POINTER(ctypes.c_void_p))
+            get_desc1 = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(DXGI_ADAPTER_DESC1))(avtbl[10])
+            release_a = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(avtbl[2])
+            desc = DXGI_ADAPTER_DESC1()
+            if get_desc1(adapter, ctypes.byref(desc)) == 0:
+                is_sw = bool(desc.Flags & 2)
+                vram_mb = int(desc.DedicatedVideoMemory // (1024 * 1024))
+                if not is_sw:
+                    # Prefer discrete NVIDIA (0x10DE) / AMD (0x1002) / high-VRAM Arc GPUs over small iGPUs
+                    score = vram_mb + (1000 if desc.VendorId in (0x10DE, 0x1002) and vram_mb >= 512 else 0)
+                    if score > best_score:
+                        best_score = score
+                        best_idx = idx
+                        best_name = desc.Description.strip()
+                        best_vram = vram_mb
+            release_a(adapter)
+            idx += 1
+        release_f(factory)
+        return best_idx, best_name, best_vram
+    except Exception:
+        return 0, "GPU", 0
+
+
+def ensure_model_loaded(device_mode: Optional[str] = None) -> Tuple[ort.InferenceSession, Dict[str, int], int, ur.Uroman]:
+    global _session, _session_device_mode, _active_device_label, _vocab, _blank_id, _uroman_inst, _last_used_mono
+    req_mode = (device_mode or _default_device_mode or "gpu").strip().lower()
+    if req_mode not in ("gpu", "auto", "cpu"):
+        req_mode = "gpu"
+
     with _model_lock:
         _last_used_mono = time.monotonic()
         if _uroman_inst is None:
             _uroman_inst = ur.Uroman()
-        if _session is not None:
+        if _session is not None and _session_device_mode == req_mode:
             return _session, _vocab, _blank_id, _uroman_inst
+
+        if _session is not None:
+            _session = None
+            gc.collect()
 
         model_path = _model_dir / "model.q8.onnx"
         vocab_path = _model_dir / "vocab.json"
@@ -79,23 +166,80 @@ def ensure_model_loaded() -> Tuple[ort.InferenceSession, Dict[str, int], int, ur
         _vocab = json.loads(vocab_path.read_text(encoding="utf-8"))
         _blank_id = int(_vocab.get("<blank>", 0))
 
+        available = set(ort.get_available_providers())
+        t0 = time.monotonic()
+
+        want_gpu = req_mode in ("gpu", "auto")
+        if want_gpu:
+            # 1. NVIDIA CUDA (if onnxruntime-gpu + CUDA installed)
+            if "CUDAExecutionProvider" in available:
+                try:
+                    opts = ort.SessionOptions()
+                    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                    opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+                    _session = ort.InferenceSession(str(model_path), sess_options=opts, providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+                    _session_device_mode = req_mode
+                    _active_device_label = "GPU (CUDA)"
+                    log(f"Loaded {model_path.name} on CUDA GPU in {time.monotonic() - t0:.2f}s")
+                    return _session, _vocab, _blank_id, _uroman_inst
+                except Exception as ex:
+                    log(f"CUDA init failed, trying DirectML/CPU: {ex}")
+
+            # 2. Windows DirectML (works on NVIDIA, AMD, and Intel DX12 GPUs — auto-picks discrete GPU via DXGI!)
+            if "DmlExecutionProvider" in available:
+                dev_id, dev_name, vram_mb = pick_best_dml_adapter()
+                # In 'auto' mode, skip weak <512MB integrated GPUs (CPU is 2x faster than Intel UHD 620!)
+                if req_mode == "gpu" or vram_mb >= 512:
+                    try:
+                        opts = ort.SessionOptions()
+                        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                        opts.enable_mem_pattern = False
+                        opts.enable_cpu_mem_arena = False
+                        opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+                        _session = ort.InferenceSession(
+                            str(model_path),
+                            sess_options=opts,
+                            providers=[("DmlExecutionProvider", {"device_id": dev_id}), "CPUExecutionProvider"],
+                        )
+                        _session_device_mode = req_mode
+                        _active_device_label = f"GPU ({dev_name})"
+                        log(f"Loaded {model_path.name} on DirectML #{dev_id} ({dev_name}, {vram_mb}MB VRAM) in {time.monotonic() - t0:.2f}s")
+                        return _session, _vocab, _blank_id, _uroman_inst
+                    except Exception as ex:
+                        log(f"DirectML init failed, falling back to CPU: {ex}")
+                else:
+                    log(f"Auto mode skipped integrated GPU ({dev_name}, {vram_mb}MB VRAM) -> using CPU")
+
+            # 3. macOS Apple Silicon CoreML
+            if "CoreMLExecutionProvider" in available:
+                try:
+                    opts = ort.SessionOptions()
+                    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                    _session = ort.InferenceSession(str(model_path), sess_options=opts, providers=["CoreMLExecutionProvider", "CPUExecutionProvider"])
+                    _session_device_mode = req_mode
+                    _active_device_label = "GPU (CoreML)"
+                    log(f"Loaded {model_path.name} on CoreML in {time.monotonic() - t0:.2f}s")
+                    return _session, _vocab, _blank_id, _uroman_inst
+                except Exception as ex:
+                    log(f"CoreML init failed, falling back to CPU: {ex}")
+
+        # CPU Execution Provider (safe universal fallback)
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        # Arena + mem_pattern boost ONNX INT8 CPU speed by ~30% (freed cleanly on 120s idle unload!)
         opts.enable_cpu_mem_arena = True
         opts.enable_mem_pattern = True
-        # 3 threads at BelowNormal priority: ~45% faster inference while leaving 5 threads free for UI/games!
         opts.intra_op_num_threads = 3
         opts.inter_op_num_threads = 1
         opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
 
-        t0 = time.monotonic()
         _session = ort.InferenceSession(
             str(model_path),
             sess_options=opts,
             providers=["CPUExecutionProvider"],
         )
-        log(f"Loaded {model_path.name} in {time.monotonic() - t0:.2f}s (threads={opts.intra_op_num_threads})")
+        _session_device_mode = req_mode
+        _active_device_label = "CPU"
+        log(f"Loaded {model_path.name} on CPU in {time.monotonic() - t0:.2f}s (threads={opts.intra_op_num_threads})")
         return _session, _vocab, _blank_id, _uroman_inst
 
 
@@ -685,10 +829,11 @@ def align_song(
         return {"ok": False, "error": "No lyrics text provided"}
 
     # Overlap cold ONNX model load in parallel with network audio download (saves 2-3.5s on cold start!)
+    req_device = str(req.get("device") or _default_device_mode or "gpu").strip().lower()
     model_box: Dict[str, Any] = {}
     def _preload_model() -> None:
         try:
-            model_box["res"] = ensure_model_loaded()
+            model_box["res"] = ensure_model_loaded(req_device)
         except Exception as e:
             model_box["err"] = e
 
@@ -1047,6 +1192,7 @@ def align_song(
             "offsetCorr": round(offset_corr, 4),
             "elapsedSec": round(elapsed, 2),
             "mode": mode,
+            "deviceLabel": _active_device_label,
         }
     except InterruptedError:
         return {"ok": False, "error": "Cancelled"}
@@ -1084,6 +1230,8 @@ class AlignHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "modelLoaded": _session is not None,
                 "busy": _busy,
+                "deviceLabel": _active_device_label,
+                "providers": ort.get_available_providers(),
             })
             return
         self._send_json(404, {"ok": False})
@@ -1149,15 +1297,17 @@ class AlignHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    global _model_dir, _tmp_dir
+    global _model_dir, _tmp_dir, _default_device_mode
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=47829)
     ap.add_argument("--model-dir", required=True)
     ap.add_argument("--tmp-dir", required=True)
+    ap.add_argument("--device", default="gpu", choices=["gpu", "auto", "cpu"])
     args = ap.parse_args()
 
     _model_dir = Path(args.model_dir)
     _tmp_dir = Path(args.tmp_dir)
+    _default_device_mode = args.device
     _tmp_dir.mkdir(parents=True, exist_ok=True)
 
     for old in _tmp_dir.glob("job_*"):

@@ -46,9 +46,10 @@ jobs:
       - name: Package Windows Portable & Browser Extension ZIPs
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist/Plastinka-Windows | Out-Null
+          New-Item -ItemType Directory -Force -Path dist/Plastinka-Windows/scripts | Out-Null
           Copy-Item release-win/Plastinka.exe dist/Plastinka-Windows/Plastinka.exe
           Copy-Item -Recurse browser-extension dist/Plastinka-Windows/browser-extension
+          Copy-Item scripts/setup-ai.ps1 dist/Plastinka-Windows/scripts/setup-ai.ps1
           Copy-Item README.md, README.ru.md, LICENSE dist/Plastinka-Windows/
           Compress-Archive -Path dist/Plastinka-Windows/* -DestinationPath Plastinka-Windows-x64.zip -Force
           Compress-Archive -Path browser-extension/* -DestinationPath Plastinka-Browser-Extension.zip -Force
@@ -106,13 +107,26 @@ jobs:
           name: Plastinka ${{ github.ref_name }}
           generate_release_notes: true
           body: |
-            ## Ready-to-Install Archives / Готовые архивы для установки
+            ## Easy Download & Setup / Быстрая установка
 
-            | Platform / Платформа | Archive / Архив | How to install / Установка |
+            | Platform / Платформа | Archive / Архив | Contents / Что внутри |
             | :--- | :--- | :--- |
-            | **Windows 10 / 11 (x64)** | `Plastinka-Windows-x64.zip` | Unzip anywhere & run `Plastinka.exe` *(includes `browser-extension/`)* |
-            | **macOS 13+ (Apple Silicon)** | `Plastinka-macOS-arm64.zip` | Unzip & move `Plastinka.app` to Applications *(includes `browser-extension/`)* |
-            | **Chrome / Edge / Yandex / Brave** | `Plastinka-Browser-Extension.zip` | Unzip → `chrome://extensions` → Developer mode → Load unpacked |
+            | **Windows 10 / 11 (x64)** | `Plastinka-Windows-x64.zip` | `Plastinka.exe` + `browser-extension/` (v1.3.0) + `scripts/setup-ai.ps1` |
+            | **macOS 13+ (Apple Silicon)** | `Plastinka-macOS-arm64.zip` | Native `Plastinka.app` + `browser-extension/` (v1.3.0) |
+            | **Browser Extension (standalone)** | `Plastinka-Browser-Extension.zip` | MV3 Extension v1.3.0 for Chrome / Edge / Yandex / Brave / Opera |
 
-            > **Note on Local AI Alignment:** First-time offline AI word alignment (`Meta MMS-300M INT8`) briefly loads CPU (~40–80%) and RAM (~400–600 MB) for ~3–15 seconds per new track, then caches word timings permanently (`0 ms` / `0%` AI load on replays). It is completely optional.
+            ### 1. Run Plastinka / Запуск
+            - **Windows:** Unzip `Plastinka-Windows-x64.zip` anywhere and run **`Plastinka.exe`**. Press **`Ctrl + Shift + A`** to open Settings.
+            - **macOS:** Unzip `Plastinka-macOS-arm64.zip`, drag **`Plastinka.app`** to Applications, and open it from the menu bar.
+
+            ### 2. Recommended: Install the Browser Extension (`v1.3.0`) / Обязательно поставь расширение браузера
+            Gives **1 ms hardware audio timing**, **native master-synced lyrics from Spotify Web & Yandex Music (0% CPU)**, exact track IDs, and instant cover art:
+            1. Open `chrome://extensions` (or `browser://extensions` / `edge://extensions`).
+            2. Toggle **Developer mode / Режим разработчика** (top right).
+            3. Click **Load unpacked / Загрузить распакованное** and select the **`browser-extension/`** folder *(already inside the ZIP — or click **Open folder** in Plastinka Settings → Tracks)*.
+
+            ### 3. Optional: GPU-Accelerated Local AI Word Sync / Локальный ИИ на видеокарте
+            - Run `.\scripts\setup-ai.ps1` (Windows — installs GPU DirectML for NVIDIA / AMD / Intel DX12; pass `-CpuOnly` for CPU mode).
+            - Switch **GPU / Auto / CPU** anytime in **Settings → Lyrics**.
+            - First-time alignment takes **~1.5–10 sec** on a brand-new track (much faster on GPU with low CPU load), then loads from disk cache forever (**0 ms / 0% load**). Completely optional.
           files: artifacts/*.zip

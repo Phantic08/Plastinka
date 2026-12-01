@@ -19,6 +19,9 @@ public sealed class AppConfig
     [JsonPropertyName("desktopMode")]
     public string DesktopMode { get; set; } = "wallpaper"; // "wallpaper" | "overlay"
 
+    [JsonPropertyName("autoHideTaskbar")]
+    public bool AutoHideTaskbar { get; set; } = false;
+
     [JsonPropertyName("autoPauseFullscreen")]
     public bool AutoPauseFullscreen { get; set; } = true;
 
@@ -55,6 +58,9 @@ public sealed class AppConfig
 
     [JsonPropertyName("aiLyricsAlign")]
     public bool AiLyricsAlign { get; set; } = true;
+
+    [JsonPropertyName("aiLyricsDevice")]
+    public string AiLyricsDevice { get; set; } = "gpu"; // "gpu" | "auto" | "cpu"
 
     [JsonPropertyName("lyricsSize")]
     public double LyricsSize { get; set; } = 1.0;

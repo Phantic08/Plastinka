@@ -18,6 +18,7 @@ export type LyricsStyle =
   | 'scatter'
   | 'off';
 export type LyricsWordMode = 'smooth' | 'word' | 'line';
+export type AiLyricsDevice = 'gpu' | 'auto' | 'cpu';
 export type VisualizerStyle = 'vinyl' | 'cassette' | 'cd' | 'orb' | 'radial' | 'bars' | 'off';
 export type EdgeGlowStyle =
   | 'snake'
@@ -73,6 +74,7 @@ export interface AppConfig {
   monitorMode: MonitorMode;
   selectedMonitorId: string;
   desktopMode: DesktopMode;
+  autoHideTaskbar?: boolean;
   autoPauseFullscreen: boolean;
   preferredLauncher: PreferredLauncher;
   accentMode: AccentMode;
@@ -85,6 +87,7 @@ export interface AppConfig {
   lyricsStyle: LyricsStyle;
   lyricsWordMode: LyricsWordMode;
   aiLyricsAlign: boolean;
+  aiLyricsDevice?: AiLyricsDevice;
   lyricsSize: number;
   lyricsOffsetMs: number;
   visualizerScale: number;
@@ -246,4 +249,5 @@ export interface InitPayload {
   autoStart: boolean;
   windowsAccentColor: string;
   customBackgroundUrl: string;
+  browserBridgeConnected?: boolean;
 }

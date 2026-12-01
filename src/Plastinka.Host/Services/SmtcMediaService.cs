@@ -532,11 +532,14 @@ public sealed class SmtcMediaService : IDisposable
         }
         else if (freshTimelineEvent || (Math.Abs(rawPosMs - _lastRawPosMs) > 450 && rawPosMs >= 0))
         {
-            // Guard against delayed post-switch `Position = 0` events (Spotify Desktop) AND stale previous-song
-            // position pings during the first 3.5s after pressing Next/Prev!
+            // Guard against genuinely late bogus `Position = 0` pings AFTER audio has already been playing >2.2s,
+            // while HONORING Spotify's real `Position = 0` fresh event when buffering finishes in the first 2s!
             double curRunning = _anchorPosMs + (chosen.Status == "Playing" ? Math.Max(0, nowMonoMs - _anchorMonoMs) : 0);
-            bool spotifyLateZeroReset = isSpotify && chosen.Status == "Playing" && rawPosMs < 250 &&
-                (nowMonoMs - _trackStartedMonoMs) < 4200 && curRunning > 350 && curRunning < 4800;
+            bool freshBufferingStart = freshTimelineEvent && rawPosMs < 300 &&
+                (nowMonoMs - _trackStartedMonoMs) < 2200 &&
+                lastUpdUnix > 0 && Math.Abs(nowUnixMs - lastUpdUnix) < 900;
+            bool spotifyLateZeroReset = !freshBufferingStart && isSpotify && chosen.Status == "Playing" && rawPosMs < 250 &&
+                (nowMonoMs - _trackStartedMonoMs) >= 2200 && (nowMonoMs - _trackStartedMonoMs) < 6000 && curRunning > 2200;
             bool stalePrevTrackJump = !isFirstEverTrack && (nowMonoMs - _trackStartedMonoMs) < 1600 &&
                 !freshTimelineEvent && rawPosMs > 12_000 && curRunning < 4000;
 

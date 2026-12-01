@@ -101,37 +101,49 @@ function getMinimalStatement(idx: number): CodeTemplate {
   }
 }
 
-function computeTypedLength(line: LyricsLine, positionMs: number, wordMode: LyricsWordMode): number {
-  const full = line.text;
-  if (!full) return 0;
+function buildTypedSlices(line: LyricsLine, positionMs: number, wordMode: LyricsWordMode): { typed: string; ghost: string; done: boolean } {
+  const full = line.text || '';
+  if (!full) return { typed: '', ghost: '', done: true };
 
   if (line.words && line.words.length > 0 && wordMode !== 'line') {
-    let chars = 0;
+    const typedParts: string[] = [];
+    const ghostParts: string[] = [];
+    let reachedFuture = false;
+
     for (let i = 0; i < line.words.length; i++) {
       const w = line.words[i];
-      const gap = i > 0 ? 1 : 0;
-
-      if (positionMs >= w.endMs) {
-        chars += gap + w.text.length;
+      if (reachedFuture || positionMs < w.timeMs) {
+        reachedFuture = true;
+        ghostParts.push(w.text);
         continue;
       }
-      if (positionMs < w.timeMs) break;
-
-      if (wordMode === 'word') {
-        chars += gap + w.text.length;
-      } else {
-        const dur = Math.max(60, w.endMs - w.timeMs);
-        const p = Math.max(0, Math.min(1, (positionMs - w.timeMs) / dur));
-        chars += gap + Math.max(1, Math.ceil(p * w.text.length));
+      if (wordMode === 'word' || positionMs >= w.endMs) {
+        typedParts.push(w.text);
+        continue;
       }
-      break;
+      const dur = Math.max(55, w.endMs - w.timeMs);
+      const p = Math.max(0, Math.min(1, (positionMs - w.timeMs) / dur));
+      const chars = Math.max(1, Math.ceil(p * w.text.length));
+      typedParts.push(w.text.slice(0, chars));
+      const rem = w.text.slice(chars);
+      if (rem) ghostParts.push(rem);
+      reachedFuture = true;
     }
-    return Math.min(full.length, chars);
+
+    const typed = typedParts.join(' ');
+    const needsLeadingSpace = typed.length > 0 && ghostParts.length > 0 && !ghostParts[0].startsWith(' ') && typedParts.length < line.words.length && !line.words[typedParts.length - 1]?.text.endsWith(ghostParts[0]);
+    const ghost = (needsLeadingSpace ? ' ' : '') + ghostParts.join(' ');
+    return { typed, ghost, done: ghostParts.length === 0 };
+  }
+
+  if (wordMode === 'line') {
+    return { typed: full, ghost: '', done: true };
   }
 
   const dur = Math.max(300, line.endMs - line.timeMs);
   const p = Math.max(0, Math.min(1, (positionMs - line.timeMs) / dur));
-  return Math.min(full.length, Math.max(1, Math.ceil(p * full.length)));
+  const len = Math.min(full.length, Math.max(1, Math.ceil(p * full.length)));
+  return { typed: full.slice(0, len), ghost: full.slice(len), done: len >= full.length };
 }
 
 /**
@@ -243,10 +255,10 @@ export const CodeLyrics: React.FC<CodeLyricsProps> = ({
           const rowOpacity = isCurrent ? 1 : age === 1 ? 0.56 : age === 2 ? 0.32 : 0.18;
           const tpl = getMinimalStatement(realIdx);
 
-          const typedLen = isCurrent ? computeTypedLength(line, positionMs, wordMode) : line.text.length;
-          const typedText = escapeStr(line.text.slice(0, typedLen));
-          const ghostText = isCurrent ? escapeStr(line.text.slice(typedLen)) : '';
-          const finishedLine = typedLen >= line.text.length;
+          const slices = isCurrent ? buildTypedSlices(line, positionMs, wordMode) : { typed: line.text, ghost: '', done: true };
+          const typedText = escapeStr(slices.typed);
+          const ghostText = isCurrent ? escapeStr(slices.ghost) : '';
+          const finishedLine = slices.done;
 
           return (
             <div

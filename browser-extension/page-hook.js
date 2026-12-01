@@ -56,9 +56,32 @@
     };
   } catch { }
 
+  // Also hook `new Audio(...)` used by Yandex Music / Web players so detached elements never escape tracking
+  try {
+    const OrigAudio = window.Audio;
+    if (typeof OrigAudio === 'function') {
+      window.Audio = function (...args) {
+        const inst = new OrigAudio(...args);
+        trackElement(inst);
+        return inst;
+      };
+      window.Audio.prototype = OrigAudio.prototype;
+    }
+  } catch { }
+
   setInterval(() => {
+    if (!activeMedia || activeMedia.paused) {
+      const els = document.querySelectorAll('audio, video');
+      for (const el of els) {
+        trackElement(el);
+        if (!el.paused && Number.isFinite(el.duration) && el.duration > 1) {
+          activeMedia = el;
+          break;
+        }
+      }
+    }
     if (activeMedia && !activeMedia.paused) emitClock(false);
-  }, 200);
+  }, 180);
 
   // 2. Native player synced lyrics fetch interceptor (0% CPU, 100% locked to the exact playing master!)
   function parseLrcText(raw) {

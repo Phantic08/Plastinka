@@ -35,6 +35,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly SystemMonitorService _sysMon;
     private readonly DesktopMouseHook _mouseHook;
     private readonly GlobalHotkeyWindow _hotkeys;
+    private readonly TaskbarAutoHideManager _taskbarAutoHide;
     private readonly NotifyIcon _trayIcon;
 
     private readonly string _uiDistPath;
@@ -45,10 +46,10 @@ public sealed class TrayApplicationContext : ApplicationContext
     private SettingsWindowForm? _settingsWindow;
 
     private bool _editMode;
+    private bool _restoreSettingsAfterEdit;
     private bool _manualPaused;
     private bool _fullscreenPaused;
     private bool _builtinActive;
-    private bool _shownHideBalloon;
     private string _lastLyricsTrackKey = "";
     private LyricsPayloadDto? _lastLyrics;
     private WeatherDto? _lastWeather;
@@ -97,6 +98,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _sysMon = new SystemMonitorService();
         _mouseHook = new DesktopMouseHook();
         _hotkeys = new GlobalHotkeyWindow();
+        _taskbarAutoHide = new TaskbarAutoHideManager();
 
         _trayIcon = new NotifyIcon
         {
@@ -258,6 +260,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
             _mouseHook.Start();
             _mouseHook.Enabled = _configService.Current.DesktopMode == "wallpaper" && !_editMode;
+            _taskbarAutoHide.SetEnabled(_configService.Current.AutoHideTaskbar);
 
             _audio.Start();
             _ = _smtc.InitializeAsync();
@@ -280,6 +283,11 @@ public sealed class TrayApplicationContext : ApplicationContext
         _settingsWindow = new SettingsWindowForm(_webViewEnv, _uiDistPath, _devUrl);
         _settingsWindow.CommandReceived += (_, cmd) => HandleCommand(null, cmd);
         _settingsWindow.Ready += w => SendSettingsInit(w);
+        _settingsWindow.MinimizedToTaskbar += () =>
+        {
+            // Release focus & hide taskbar immediately instead of lingering when panel is minimized
+            Task.Delay(60).ContinueWith(_ => RunOnUi(() => _taskbarAutoHide.TriggerImmediateHide()));
+        };
         _settingsWindow.HiddenToTray += () =>
         {
             // Dispose hidden Settings WebView2 immediately to reclaim ~120-180 MB RAM!
@@ -290,15 +298,9 @@ public sealed class TrayApplicationContext : ApplicationContext
                 try { win.ForceClose(); win.Dispose(); } catch { }
             }
 
-            if (!_shownHideBalloon)
-            {
-                _shownHideBalloon = true;
-                _trayIcon.ShowBalloonTip(
-                    3000,
-                    "Свёрнуто в трей",
-                    "Обои работают в фоне. Нажми на иконку в трее или Ctrl+Shift+A, чтобы открыть настройки.",
-                    ToolTipIcon.Info);
-            }
+            // Never fire ShowBalloonTip (it pins Windows Taskbar open for 5-10 seconds!);
+            // release taskbar focus & immediately hide taskbar when AutoHideTaskbar is active!
+            Task.Delay(60).ContinueWith(_ => RunOnUi(() => _taskbarAutoHide.TriggerImmediateHide()));
         };
     }
 
@@ -419,6 +421,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             wallpaperPaused = _manualPaused,
             hasYtDlp = _launcher.HasYtDlp,
             proxyPort = _proxy.Port,
+            browserBridgeConnected = Environment.TickCount64 < _browserConnectedUntilMonoMs,
             autoStart = IsAutoStartEnabled(),
             windowsAccentColor = _winTheme.CurrentAccentHex,
             customBackgroundUrl = !string.IsNullOrWhiteSpace(cfg.CustomBackgroundPath) && File.Exists(cfg.CustomBackgroundPath)
@@ -1005,10 +1008,12 @@ public sealed class TrayApplicationContext : ApplicationContext
                 baseLyrics,
                 tempWav,
                 clipStartPosMs,
+                _configService.Current.AiLyricsDevice,
                 onPartialResult: partial =>
                 {
                     if (!ct.IsCancellationRequested && trackKey == _lastLyricsTrackKey)
                     {
+                        LyricsService.EnsureCleanTailFinish(partial.Lines);
                         _lastLyrics = partial;
                         BroadcastAll("lyrics", partial);
                     }
@@ -1017,6 +1022,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
             if (aligned is not null && !ct.IsCancellationRequested && trackKey == _lastLyricsTrackKey)
             {
+                LyricsService.EnsureCleanTailFinish(aligned.Lines);
                 _lastLyrics = aligned;
                 BroadcastAll("lyrics", aligned);
             }
@@ -1127,10 +1133,14 @@ public sealed class TrayApplicationContext : ApplicationContext
                 {
                     var dm = dmProp.GetString() ?? "wallpaper";
                     _configService.Current.DesktopMode = dm;
+                    // In overlay mode auto-hide taskbar by default (hover bottom edge to reveal);
+                    // restore taskbar automatically when returning to behind-icons wallpaper mode!
+                    _configService.Current.AutoHideTaskbar = dm == "overlay";
                     _configService.Save();
                     RunOnUi(() =>
                     {
                         ApplyAllSurfaceModes();
+                        _taskbarAutoHide.SetEnabled(_configService.Current.AutoHideTaskbar);
                         RebuildTrayMenu();
                     });
                     BroadcastAll("config", _configService.Current);
@@ -1152,6 +1162,10 @@ public sealed class TrayApplicationContext : ApplicationContext
 
             case "pickLocalAudioFile":
                 RunOnUi(PickLocalAudioTrack);
+                break;
+
+            case "openExtensionFolder":
+                RunOnUi(OpenBrowserExtensionFolder);
                 break;
 
             case "refreshWeather":
@@ -1183,15 +1197,20 @@ public sealed class TrayApplicationContext : ApplicationContext
             bool monitorChanged = updated.MonitorMode != _configService.Current.MonitorMode ||
                                   updated.SelectedMonitorId != _configService.Current.SelectedMonitorId;
             bool desktopModeChanged = updated.DesktopMode != _configService.Current.DesktopMode;
+            bool autoHideTaskbarChanged = updated.AutoHideTaskbar != _configService.Current.AutoHideTaskbar;
             bool weatherCityChanged = updated.WeatherCity != _configService.Current.WeatherCity;
             bool aiAlignTurnedOff = _configService.Current.AiLyricsAlign && !updated.AiLyricsAlign;
+            bool aiDeviceChanged = !string.Equals(updated.AiLyricsDevice, _configService.Current.AiLyricsDevice, StringComparison.OrdinalIgnoreCase);
 
             _configService.Save(updated);
             _sysMon.SetAutoPauseEnabled(updated.AutoPauseFullscreen);
 
-            if (aiAlignTurnedOff)
+            if (aiAlignTurnedOff || aiDeviceChanged)
             {
-                try { _aiAlignCts?.Cancel(); } catch { }
+                if (aiAlignTurnedOff)
+                {
+                    try { _aiAlignCts?.Cancel(); } catch { }
+                }
                 _ = _aligner.UnloadModelAsync();
             }
 
@@ -1199,6 +1218,9 @@ public sealed class TrayApplicationContext : ApplicationContext
                 RunOnUi(SyncSurfacesToMonitors);
             else if (desktopModeChanged)
                 RunOnUi(ApplyAllSurfaceModes);
+
+            if (autoHideTaskbarChanged)
+                RunOnUi(() => _taskbarAutoHide.SetEnabled(updated.AutoHideTaskbar));
 
             if (weatherCityChanged)
                 _ = RefreshWeatherAsync();
@@ -1392,6 +1414,30 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
+    private void OpenBrowserExtensionFolder()
+    {
+        try
+        {
+            var baseDir = AppContext.BaseDirectory;
+            var candidates = new[]
+            {
+                Path.Combine(baseDir, "browser-extension"),
+                Path.Combine(Directory.GetCurrentDirectory(), "browser-extension"),
+                Path.GetFullPath(Path.Combine(baseDir, "..", "browser-extension")),
+            };
+            var dir = candidates.FirstOrDefault(Directory.Exists);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+            }
+            else
+            {
+                Process.Start(new ProcessStartInfo("https://github.com/Phantic08/Plastinka/releases/latest") { UseShellExecute = true });
+            }
+        }
+        catch { }
+    }
+
     private void PickLocalAudioTrack()
     {
         using var dlg = new OpenFileDialog
@@ -1439,23 +1485,29 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             bool wasEditing = _editMode;
             _editMode = enabled;
-            if (enabled) _settingsWindow?.HideToTray();
 
-            if (wasEditing && !enabled &&
-                _configService.Current.DesktopMode == "wallpaper" &&
-                _lastBroadcastMedia.Source != "builtin")
+            if (enabled)
             {
-                // Freshly mount wallpaper surface behind SHELLDLL_DefView so Windows 11 24H2/25H2 DComp
-                // NEVER loses desktop icons or buries the wallpaper after detaching from TOPMOST edit mode!
-                SyncSurfacesToMonitors();
+                // Keep Settings window warm & intact (do NOT destroy or collapse to tray!),
+                // just hide it out of the way while dragging widgets and restore right after Done/Esc!
+                if (_settingsWindow is not null && !_settingsWindow.IsDisposed && _settingsWindow.Visible)
+                {
+                    _restoreSettingsAfterEdit = true;
+                    _settingsWindow.TemporaryHide();
+                }
             }
-            else
-            {
-                ApplyAllSurfaceModes();
-            }
+
+            // Instant in-place surface mode switch (~15ms, ZERO WebView2 destruction or wallpaper reload!)
+            ApplyAllSurfaceModes();
 
             BroadcastAll("editMode", new { enabled = _editMode });
             RebuildTrayMenu();
+
+            if (wasEditing && !enabled && _restoreSettingsAfterEdit)
+            {
+                _restoreSettingsAfterEdit = false;
+                ShowSettingsWindow();
+            }
         });
     }
 
@@ -1661,8 +1713,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         wallItem.Click += (_, _) =>
         {
             _configService.Current.DesktopMode = "wallpaper";
+            _configService.Current.AutoHideTaskbar = false;
             _configService.Save();
             ApplyAllSurfaceModes();
+            _taskbarAutoHide.SetEnabled(false);
             RebuildTrayMenu();
             BroadcastAll("config", _configService.Current);
         };
@@ -1670,13 +1724,26 @@ public sealed class TrayApplicationContext : ApplicationContext
         overItem.Click += (_, _) =>
         {
             _configService.Current.DesktopMode = "overlay";
+            _configService.Current.AutoHideTaskbar = true;
             _configService.Save();
             ApplyAllSurfaceModes();
+            _taskbarAutoHide.SetEnabled(true);
+            RebuildTrayMenu();
+            BroadcastAll("config", _configService.Current);
+        };
+        var hideTbItem = new ToolStripMenuItem("Скрывать панель задач (по наведению вниз)") { Checked = _configService.Current.AutoHideTaskbar };
+        hideTbItem.Click += (_, _) =>
+        {
+            _configService.Current.AutoHideTaskbar = !_configService.Current.AutoHideTaskbar;
+            _configService.Save();
+            _taskbarAutoHide.SetEnabled(_configService.Current.AutoHideTaskbar);
             RebuildTrayMenu();
             BroadcastAll("config", _configService.Current);
         };
         layerMenu.DropDownItems.Add(wallItem);
         layerMenu.DropDownItems.Add(overItem);
+        layerMenu.DropDownItems.Add(new ToolStripSeparator());
+        layerMenu.DropDownItems.Add(hideTbItem);
         menu.Items.Add(layerMenu);
 
         menu.Items.Add(new ToolStripSeparator());
@@ -1753,6 +1820,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _winTheme.Dispose();
         _mouseHook.Dispose();
         _hotkeys.Dispose();
+        _taskbarAutoHide.Dispose();
         _audio.Dispose();
         _smtc.Dispose();
         _sysMon.Dispose();

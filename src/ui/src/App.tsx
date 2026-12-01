@@ -594,61 +594,41 @@ export const App: React.FC = () => {
         </DraggableWidget>
       )}
 
-      {/* Synced Lyrics: Full-Screen Scatter renders directly on root viewport; all other styles stay draggable */}
-      {config.lyricsStyle === 'scatter' ? (
-        <LyricsContainer
-          styleMode="scatter"
-          wordMode={config.lyricsWordMode || 'smooth'}
-          media={media}
-          lyrics={lyrics}
-          lyricsLoading={lyricsLoading}
-          lyricsAligning={lyricsAligning}
-          paused={paused}
-          offsetMs={activeTrackOffsetMs}
-          sizeScale={config.lyricsSize * getWidgetMeta('lyrics').scale}
-          accentHex={activeAccentHex}
-          accentRgb={activeAccentRgb}
-          karaokeMaxHeightPx={karaokeMaxHeightPx}
-          onSeek={(ms) => hostApi.mediaControl('seek', ms)}
-          onRetryLyrics={(q) => hostApi.retryLyrics(q)}
-          onNudgeOffset={handleNudgeLyricsOffset}
-        />
-      ) : (
-        config.lyricsStyle !== 'off' && (
-          <DraggableWidget
-            id="lyrics"
-            label={t.widgetLyrics}
-            editMode={editMode}
-            defaultPos={slots.lyrics.pos}
-            savedPos={config.widgetPositions.lyrics}
-            autoScale={slots.lyrics.autoScale}
-            userScale={getWidgetMeta('lyrics').scale}
-            userOpacity={getWidgetMeta('lyrics').opacity}
-            safeArea={safeArea}
-            zIndex={16}
-            onMove={handleWidgetMove}
-            onResize={handleWidgetResize}
-            onHide={() => updateConfig({ lyricsStyle: 'off' })}
-          >
-            <LyricsContainer
-              styleMode={config.lyricsStyle}
-              wordMode={config.lyricsWordMode || 'smooth'}
-              media={media}
-              lyrics={lyrics}
-              lyricsLoading={lyricsLoading}
-              lyricsAligning={lyricsAligning}
-              paused={paused}
-              offsetMs={activeTrackOffsetMs}
-              sizeScale={config.lyricsSize}
-              accentHex={activeAccentHex}
-              accentRgb={activeAccentRgb}
-              karaokeMaxHeightPx={karaokeMaxHeightPx}
-              onSeek={(ms) => hostApi.mediaControl('seek', ms)}
-              onRetryLyrics={(q) => hostApi.retryLyrics(q)}
-              onNudgeOffset={handleNudgeLyricsOffset}
-            />
-          </DraggableWidget>
-        )
+      {/* Synced Lyrics: ALWAYS stays mounted inside one stable slot so switching styles NEVER resets playback clock! */}
+      {config.lyricsStyle !== 'off' && (
+        <DraggableWidget
+          id="lyrics"
+          label={t.widgetLyrics}
+          editMode={editMode && config.lyricsStyle !== 'scatter'}
+          defaultPos={slots.lyrics.pos}
+          savedPos={config.widgetPositions.lyrics}
+          autoScale={slots.lyrics.autoScale}
+          userScale={config.lyricsStyle === 'scatter' ? 1 : getWidgetMeta('lyrics').scale}
+          userOpacity={getWidgetMeta('lyrics').opacity}
+          safeArea={safeArea}
+          zIndex={16}
+          onMove={handleWidgetMove}
+          onResize={handleWidgetResize}
+          onHide={() => updateConfig({ lyricsStyle: 'off' })}
+        >
+          <LyricsContainer
+            styleMode={config.lyricsStyle}
+            wordMode={config.lyricsWordMode || 'smooth'}
+            media={media}
+            lyrics={lyrics}
+            lyricsLoading={lyricsLoading}
+            lyricsAligning={lyricsAligning}
+            paused={paused}
+            offsetMs={activeTrackOffsetMs}
+            sizeScale={config.lyricsStyle === 'scatter' ? config.lyricsSize * getWidgetMeta('lyrics').scale : config.lyricsSize}
+            accentHex={activeAccentHex}
+            accentRgb={activeAccentRgb}
+            karaokeMaxHeightPx={karaokeMaxHeightPx}
+            onSeek={(ms) => hostApi.mediaControl('seek', ms)}
+            onRetryLyrics={(q) => hostApi.retryLyrics(q)}
+            onNudgeOffset={handleNudgeLyricsOffset}
+          />
+        </DraggableWidget>
       )}
 
       {/* Floating Player (Full / Compact / Bar) */}
