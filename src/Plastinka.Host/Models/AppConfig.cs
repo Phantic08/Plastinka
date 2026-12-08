@@ -51,7 +51,10 @@ public sealed class AppConfig
     public string CustomBackgroundPath { get; set; } = "";
 
     [JsonPropertyName("lyricsStyle")]
-    public string LyricsStyle { get; set; } = "editorial"; // "editorial" | "kinetic" | "karaoke" | "chat" | "code" | "poster" | "typewriter" | "scatter" | "off"
+    public string LyricsStyle { get; set; } = "editorial"; // "editorial" | "kinetic" | "cursor" | "depth" | "karaoke" | "chat" | "code" | "poster" | "typewriter" | "scatter" | "off"
+
+    [JsonPropertyName("lyricsFullScreen")]
+    public bool LyricsFullScreen { get; set; } = false;
 
     [JsonPropertyName("lyricsWordMode")]
     public string LyricsWordMode { get; set; } = "smooth"; // "smooth" | "word" | "line"

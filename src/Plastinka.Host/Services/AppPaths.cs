@@ -10,8 +10,6 @@ public static class AppPaths
 
     public static string DataDir => _dataDir.Value;
     public static string ConfigPath => Path.Combine(DataDir, "config.json");
-    public static string LyricsCacheDir => Path.Combine(DataDir, "lyrics_cache");
-    public static string AlignerDir => Path.Combine(DataDir, "aligner");
     public static string WebViewProfileDir => Path.Combine(DataDir, "webview");
     public static string UiBundleDir => Path.Combine(DataDir, "ui_bundle");
     public static string ErrorLogPath => Path.Combine(DataDir, "error.log");

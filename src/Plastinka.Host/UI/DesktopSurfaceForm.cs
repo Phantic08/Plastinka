@@ -25,16 +25,24 @@ public sealed class DesktopSurfaceForm : Form
     private readonly CoreWebView2Environment _webViewEnv;
     private readonly Queue<DesktopMouseEvent> _mouseQueue = new();
     private bool _drainingMouse;
+    private bool _leftMouseDown;
 
     private volatile bool _webViewReady;
     private volatile bool _closing;
+    private volatile bool _isSuspended;
+    private volatile bool _desiredSuspended;
+    private int _suspendSeq;
     private string _currentMode = "wallpaper"; // "wallpaper" | "overlay" | "edit"
+    private double _cachedDpiScale = 1.0;
+    private int _cachedOriginX;
+    private int _cachedOriginY;
+    private bool _geometryValid;
 
     public Screen TargetScreen { get; private set; }
     public string MonitorId { get; }
-    public int MonitorIndex { get; }
+    public int MonitorIndex { get; private set; }
     public bool IsPrimaryAudioHost { get; }
-    public bool IsReady => _webViewReady;
+    public bool IsSuspended => _isSuspended || _desiredSuspended;
 
     public event Action<DesktopSurfaceForm, ClientCommand>? CommandReceived;
     public event Action<DesktopSurfaceForm>? SurfaceReady;
@@ -74,7 +82,7 @@ public sealed class DesktopSurfaceForm : Form
         Bounds = screen.Bounds;
         BackColor = Color.FromArgb(6, 7, 11);
         DoubleBuffered = true;
-        Text = $"Рабочий стол [{monitorIndex + 1}]";
+        Text = $"Plastinka Desktop [{monitorIndex + 1}]";
 
         _webView = new WebView2
         {
@@ -89,7 +97,24 @@ public sealed class DesktopSurfaceForm : Form
             _webViewReady = false;
         };
 
+        Move += (_, _) => _geometryValid = false;
+        Resize += (_, _) => _geometryValid = false;
+        DpiChanged += (_, _) => _geometryValid = false;
         Load += async (_, _) => await InitializeWebViewAsync();
+    }
+
+    private void EnsureCachedGeometry()
+    {
+        if (_geometryValid) return;
+        _cachedDpiScale = GetMonitorDpiScale();
+        _cachedOriginX = TargetScreen.Bounds.Left;
+        _cachedOriginY = TargetScreen.Bounds.Top;
+        if (IsHandleCreated && Win32Interop.GetWindowRect(Handle, out var rect) && rect.Width > 0 && rect.Height > 0)
+        {
+            _cachedOriginX = rect.Left;
+            _cachedOriginY = rect.Top;
+        }
+        _geometryValid = true;
     }
 
     /// <summary>
@@ -174,7 +199,10 @@ public sealed class DesktopSurfaceForm : Form
             }
 
             _webViewReady = true;
+            _geometryValid = false;
             ApplySurfaceMode(_currentMode);
+            if (_desiredSuspended)
+                SetWebViewSuspended(true);
             SurfaceReady?.Invoke(this);
         }
         catch (Exception ex)
@@ -183,9 +211,15 @@ public sealed class DesktopSurfaceForm : Form
         }
     }
 
-    public void UpdateScreen(Screen screen)
+    public void UpdateScreen(Screen screen, int? newMonitorIndex = null)
     {
         TargetScreen = screen;
+        if (newMonitorIndex.HasValue)
+        {
+            MonitorIndex = newMonitorIndex.Value;
+            Text = $"Рабочий стол [{MonitorIndex + 1}]";
+        }
+        _geometryValid = false;
         ApplySurfaceMode(_currentMode);
         SendEnvelope("safeArea", GetSafeAreaLogicalPixels());
     }
@@ -265,6 +299,7 @@ public sealed class DesktopSurfaceForm : Form
                     break;
             }
 
+            _geometryValid = false;
             // Gently nudge WebView2 DComp visual tree when changing window parenting (instant, zero reload!)
             if (prevMode != mode && _webViewReady && !_webView.IsDisposed && ClientSize.Width > 100)
             {
@@ -304,30 +339,25 @@ public sealed class DesktopSurfaceForm : Form
         }
     }
 
+    /// <summary>Must only be called from the UI thread (used by batched BroadcastAll).</summary>
+    public void PostJsonDirectOnUi(string json) => PostJsonOnUiThread(json);
+
+    /// <summary>Must only be called from the UI thread (used by batched spectrum delivery).</summary>
+    public void PostRawDirectOnUi(string message)
+    {
+        if (_isSuspended || _desiredSuspended) return;
+        PostRawOnUiThread(message);
+    }
+
+    public static string SerializeEnvelope(string type, object? payload)
+        => JsonSerializer.Serialize(new HostEnvelope { Type = type, Payload = payload }, JsonOpts);
+
     private void PostJsonOnUiThread(string json)
     {
         if (_closing || IsDisposed || !_webViewReady || _webView.IsDisposed)
             return;
 
         try { _webView.CoreWebView2?.PostWebMessageAsJson(json); } catch { }
-    }
-
-    /// <summary>
-    /// Ultra-fast zero-JSON raw string transport for 24Hz audio spectrum packets.
-    /// </summary>
-    public void SendRawString(string message)
-    {
-        if (!_webViewReady || _closing || IsDisposed || !IsHandleCreated)
-            return;
-
-        if (InvokeRequired)
-        {
-            try { BeginInvoke(PostRawOnUiThread, message); } catch { }
-        }
-        else
-        {
-            PostRawOnUiThread(message);
-        }
     }
 
     private void PostRawOnUiThread(string message)
@@ -340,25 +370,58 @@ public sealed class DesktopSurfaceForm : Form
 
     public async void SetWebViewSuspended(bool suspend)
     {
+        _desiredSuspended = suspend;
+        int seq = Interlocked.Increment(ref _suspendSeq);
         if (!_webViewReady || _closing || IsDisposed || _webView.IsDisposed) return;
         if (InvokeRequired)
         {
-            try { BeginInvoke(() => SetWebViewSuspended(suspend)); } catch { }
+            try { BeginInvoke(() => ApplySuspendOnUi(suspend, seq)); } catch { }
             return;
         }
+        await ApplySuspendOnUiAsync(suspend, seq);
+    }
+
+    private async void ApplySuspendOnUi(bool suspend, int seq)
+        => await ApplySuspendOnUiAsync(suspend, seq);
+
+    private async Task ApplySuspendOnUiAsync(bool suspend, int seq)
+    {
+        if (_closing || IsDisposed || !_webViewReady || _webView.IsDisposed) return;
+        if (seq != Volatile.Read(ref _suspendSeq)) return;
         try
         {
             var core = _webView.CoreWebView2;
             if (core is null) return;
-            if (suspend) await core.TrySuspendAsync();
-            else core.Resume();
+            if (suspend)
+            {
+                if (_isSuspended) return;
+                bool ok = await core.TrySuspendAsync();
+                // Guard against race: if Resume() was requested while TrySuspendAsync() was awaiting, resume immediately!
+                if (!_desiredSuspended || seq != Volatile.Read(ref _suspendSeq))
+                {
+                    if (!_closing && !IsDisposed && !_webView.IsDisposed)
+                    {
+                        try { core.Resume(); } catch { }
+                    }
+                    _isSuspended = false;
+                }
+                else
+                {
+                    _isSuspended = ok;
+                }
+            }
+            else
+            {
+                core.Resume();
+                _isSuspended = false;
+            }
         }
         catch { }
     }
 
     public void ForwardDesktopMouse(DesktopMouseEvent evt)
     {
-        if (!_webViewReady || _closing || _currentMode != "wallpaper" || IsDisposed || !IsHandleCreated)
+        if (!_webViewReady || _closing || _isSuspended || _desiredSuspended || _currentMode != "wallpaper" || IsDisposed || !IsHandleCreated)
             return;
 
         if (!TargetScreen.Bounds.Contains(evt.ScreenX, evt.ScreenY))
@@ -373,8 +436,20 @@ public sealed class DesktopSurfaceForm : Form
             return;
 
         // Avoid backlog of move events while NEVER dropping clicks or wheel events!
-        if (evt.Kind == "move" && _mouseQueue.Count > 2)
+        if (evt.Kind == "move" && _mouseQueue.Count > 1)
             return;
+
+        // Prioritize clicks immediately by dropping stale pending move events ahead of them
+        if (evt.Kind is "down" or "up" && _mouseQueue.Count > 0)
+        {
+            int count = _mouseQueue.Count;
+            for (int i = 0; i < count; i++)
+            {
+                var queued = _mouseQueue.Dequeue();
+                if (queued.Kind != "move")
+                    _mouseQueue.Enqueue(queued);
+            }
+        }
 
         _mouseQueue.Enqueue(evt);
         if (!_drainingMouse)
@@ -392,22 +467,15 @@ public sealed class DesktopSurfaceForm : Form
                 var core = _webView.CoreWebView2;
                 if (core is null) break;
 
-                double scale = GetMonitorDpiScale();
-                int originX = TargetScreen.Bounds.Left;
-                int originY = TargetScreen.Bounds.Top;
-                if (Win32Interop.GetWindowRect(Handle, out var rect) && rect.Width > 0 && rect.Height > 0)
-                {
-                    originX = rect.Left;
-                    originY = rect.Top;
-                }
-
-                double localX = (evt.ScreenX - originX) / scale;
-                double localY = (evt.ScreenY - originY) / scale;
+                EnsureCachedGeometry();
+                double localX = (evt.ScreenX - _cachedOriginX) / _cachedDpiScale;
+                double localY = (evt.ScreenY - _cachedOriginY) / _cachedDpiScale;
 
                 try
                 {
                     if (evt.Kind == "down")
                     {
+                        if (evt.Button == "left") _leftMouseDown = true;
                         int buttons = evt.Button == "right" ? 2 : 1;
                         // Ensure Blink updates hover target right before mousePressed
                         string moveJson = string.Create(CultureInfo.InvariantCulture,
@@ -420,14 +488,17 @@ public sealed class DesktopSurfaceForm : Form
                     }
                     else if (evt.Kind == "up")
                     {
+                        if (evt.Button == "left") _leftMouseDown = false;
                         string upJson = string.Create(CultureInfo.InvariantCulture,
                             $"{{\"type\":\"mouseReleased\",\"x\":{localX:F1},\"y\":{localY:F1},\"button\":\"{evt.Button}\",\"buttons\":0,\"clickCount\":1}}");
                         await core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent", upJson);
                     }
                     else if (evt.Kind == "move")
                     {
+                        int buttons = _leftMouseDown ? 1 : 0;
+                        string btn = _leftMouseDown ? "left" : "none";
                         string moveJson = string.Create(CultureInfo.InvariantCulture,
-                            $"{{\"type\":\"mouseMoved\",\"x\":{localX:F1},\"y\":{localY:F1},\"button\":\"none\",\"buttons\":0}}");
+                            $"{{\"type\":\"mouseMoved\",\"x\":{localX:F1},\"y\":{localY:F1},\"button\":\"{btn}\",\"buttons\":{buttons}}}");
                         await core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent", moveJson);
                     }
                     else if (evt.Kind == "wheel")

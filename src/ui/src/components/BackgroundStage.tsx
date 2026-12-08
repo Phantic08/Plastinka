@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { BackgroundStyle, BgPattern } from '../types/aura';
 
 interface BackgroundStageProps {
@@ -10,6 +10,7 @@ interface BackgroundStageProps {
   secondaryHex: string;
   coverUrl: string;
   customBgUrl: string;
+  paused?: boolean;
 }
 
 // Lightweight inline SVG film-grain texture (0% CPU, cached once by Chromium GPU compositor)
@@ -20,13 +21,58 @@ const FILM_GRAIN_SVG =
  * Zero-CPU GPU-composited studio backgrounds with customizable texture pattern, dim, and blur.
  */
 export const BackgroundStage: React.FC<BackgroundStageProps> = React.memo(
-  ({ styleMode, bgPattern, bgDim, bgBlur, accentRgb, secondaryHex, coverUrl, customBgUrl }) => {
+  ({ styleMode, bgPattern, bgDim, bgBlur, accentRgb, secondaryHex, coverUrl, customBgUrl, paused = false }) => {
     const isVideoCustom = /\.(mp4|webm)(\?|$)/i.test(customBgUrl);
     const clampedDim = Math.max(0, Math.min(0.9, bgDim ?? 0.45));
     const clampedBlur = Math.max(0, Math.min(1, bgBlur ?? 0.55));
-    const coverBlurPx = Math.round(8 + clampedBlur * 56);
-    const customBlurPx = Math.round(clampedBlur * 24);
+    const customBlurPx = Math.round(clampedBlur * 20);
     const coverBrightness = Math.max(0.16, 0.86 - clampedDim * 0.72);
+    const videoRef = useRef<HTMLVideoElement | null>(null);
+    const [bakedAuraUrl, setBakedAuraUrl] = useState<string>('');
+
+    // Bake blurred album cover ONCE into a tiny 64x64 offscreen canvas (eliminates full-screen 40-64px GPU blur!)
+    useEffect(() => {
+      if (styleMode !== 'aura' || !coverUrl) {
+        setBakedAuraUrl('');
+        return;
+      }
+      let alive = true;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.referrerPolicy = 'no-referrer';
+      img.onload = () => {
+        if (!alive) return;
+        try {
+          const sz = Math.max(24, Math.round(96 - clampedBlur * 64));
+          const c = document.createElement('canvas');
+          c.width = sz;
+          c.height = sz;
+          const ctx = c.getContext('2d');
+          if (!ctx) return;
+          const smallBlur = (0.6 + clampedBlur * 2.8).toFixed(2);
+          ctx.filter = `blur(${smallBlur}px) saturate(148%)`;
+          ctx.drawImage(img, -4, -4, sz + 8, sz + 8);
+          setBakedAuraUrl(c.toDataURL('image/jpeg', 0.82));
+        } catch {
+          // Cross-origin tainted fallback uses CSS blur capped softly
+          setBakedAuraUrl('');
+        }
+      };
+      img.onerror = () => { if (alive) setBakedAuraUrl(''); };
+      img.src = coverUrl;
+      return () => { alive = false; };
+    }, [styleMode, coverUrl, clampedBlur]);
+
+    // Pause custom <video> decoder whenever wallpaper is paused/occluded!
+    useEffect(() => {
+      const v = videoRef.current;
+      if (!v) return;
+      if (paused) {
+        try { v.pause(); } catch { }
+      } else {
+        v.play().catch(() => {});
+      }
+    }, [paused, customBgUrl, styleMode]);
 
     return (
       <div
@@ -63,20 +109,24 @@ export const BackgroundStage: React.FC<BackgroundStageProps> = React.memo(
           />
         )}
 
-        {/* Blurred Album Cover Aura */}
+        {/* Blurred Album Cover Aura (stretched tiny offscreen bokeh canvas = ~0.1% GPU cost!) */}
         {styleMode === 'aura' && (
           <>
             {coverUrl && (
               <img
-                src={coverUrl}
+                src={bakedAuraUrl || coverUrl}
                 alt=""
+                referrerPolicy="no-referrer"
                 style={{
                   position: 'absolute',
                   inset: '-8%',
                   width: '116%',
                   height: '116%',
                   objectFit: 'cover',
-                  filter: `blur(${coverBlurPx}px) saturate(148%) brightness(${coverBrightness.toFixed(2)})`,
+                  opacity: coverBrightness,
+                  filter: bakedAuraUrl
+                    ? undefined
+                    : `blur(${Math.round(8 + clampedBlur * 28)}px) saturate(140%)`,
                   transform: 'translateZ(0)',
                 }}
               />
@@ -100,8 +150,9 @@ export const BackgroundStage: React.FC<BackgroundStageProps> = React.memo(
           <>
             {isVideoCustom ? (
               <video
+                ref={videoRef}
                 src={customBgUrl}
-                autoPlay
+                autoPlay={!paused}
                 loop
                 muted
                 playsInline

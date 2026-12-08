@@ -20,6 +20,7 @@ public sealed class DesktopMouseHook : IDisposable
     private IntPtr _hookId = IntPtr.Zero;
     private Win32Interop.LowLevelMouseProc? _proc;
     private long _lastMoveTicks;
+    private bool _leftDown;
 
     public bool Enabled { get; set; } = true;
     public event Action<DesktopMouseEvent>? MouseEvent;
@@ -49,11 +50,15 @@ public sealed class DesktopMouseHook : IDisposable
             {
                 var info = Marshal.PtrToStructure<Win32Interop.MSLLHOOKSTRUCT>(lParam);
 
+                if (msg == Win32Interop.WM_LBUTTONDOWN) _leftDown = true;
+                else if (msg == Win32Interop.WM_LBUTTONUP) _leftDown = false;
+
                 bool shouldProcess = true;
                 if (msg == Win32Interop.WM_MOUSEMOVE)
                 {
                     var now = Environment.TickCount64;
-                    if (now - _lastMoveTicks < 16)
+                    int minInterval = _leftDown ? 16 : 36; // ~60 Hz while dragging, ~28 Hz idle hover
+                    if (now - _lastMoveTicks < minInterval)
                         shouldProcess = false;
                     else
                         _lastMoveTicks = now;

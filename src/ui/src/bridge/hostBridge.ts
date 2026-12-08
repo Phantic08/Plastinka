@@ -98,7 +98,6 @@ export const hostApi = {
   showSettingsWindow: () => postToHost('showSettingsWindow'),
   refreshMedia: () => postToHost('refreshMedia'),
   retryLyrics: (query?: string) => postToHost('retryLyrics', query ? { query } : {}),
-  openSpotlight: () => postToHost('openSpotlight'),
   updateConfig: (config: AppConfig) => postToHost('updateConfig', config),
   mediaControl: (action: string, positionMs?: number) =>
     postToHost('mediaControl', positionMs !== undefined ? { action, positionMs } : { action }),
@@ -116,8 +115,6 @@ export const hostApi = {
   pickBackgroundFile: () => postToHost('pickBackgroundFile'),
   pickLocalAudioFile: () => postToHost('pickLocalAudioFile'),
   openExtensionFolder: () => postToHost('openExtensionFolder'),
-  refreshWeather: () => postToHost('refreshWeather'),
-  openUrl: (url: string) => postToHost('openUrl', { url }),
   setWallpaperPaused: (paused: boolean) => postToHost('setWallpaperPaused', { paused }),
   exitApp: () => postToHost('exitApp'),
 };

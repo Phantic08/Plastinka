@@ -10,6 +10,8 @@ export type BgPattern = 'none' | 'dots' | 'grid' | 'noise' | 'vignette';
 export type LyricsStyle =
   | 'editorial'
   | 'kinetic'
+  | 'cursor'
+  | 'depth'
   | 'karaoke'
   | 'chat'
   | 'code'
@@ -19,7 +21,7 @@ export type LyricsStyle =
   | 'off';
 export type LyricsWordMode = 'smooth' | 'word' | 'line';
 export type AiLyricsDevice = 'gpu' | 'auto' | 'cpu';
-export type VisualizerStyle = 'vinyl' | 'cassette' | 'cd' | 'orb' | 'radial' | 'bars' | 'off';
+export type VisualizerStyle = 'vinyl' | 'cassette' | 'cd' | 'orb' | 'radial' | 'bars' | 'lily' | 'lycoris' | 'off';
 export type EdgeGlowStyle =
   | 'snake'
   | 'contour'
@@ -85,6 +87,7 @@ export interface AppConfig {
   backgroundStyle: BackgroundStyle;
   customBackgroundPath: string;
   lyricsStyle: LyricsStyle;
+  lyricsFullScreen?: boolean;
   lyricsWordMode: LyricsWordMode;
   aiLyricsAlign: boolean;
   aiLyricsDevice?: AiLyricsDevice;
@@ -176,6 +179,7 @@ export interface LyricsLine {
   endMs: number;
   text: string;
   words: LyricsWord[];
+  aiAligned?: boolean;
 }
 
 export interface LyricsPayload {

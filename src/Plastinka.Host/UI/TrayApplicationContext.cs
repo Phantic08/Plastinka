@@ -14,6 +14,8 @@ namespace Plastinka.Host.UI;
 /// </summary>
 public sealed class TrayApplicationContext : ApplicationContext
 {
+    public const string ShowSettingsEventName = "Plastinka_ShowSettings_Event_v1";
+
     private const string AutoStartRegKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string AutoStartValueName = "Plastinka";
 
@@ -37,6 +39,10 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly GlobalHotkeyWindow _hotkeys;
     private readonly TaskbarAutoHideManager _taskbarAutoHide;
     private readonly NotifyIcon _trayIcon;
+    private readonly EventWaitHandle? _showSettingsEvent;
+    private readonly RegisteredWaitHandle? _showSettingsWaitHandle;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _resolvedCoverCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _coverLookupInFlight = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly string _uiDistPath;
     private readonly string? _devUrl;
@@ -44,11 +50,14 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private readonly List<DesktopSurfaceForm> _surfaces = new();
     private SettingsWindowForm? _settingsWindow;
+    private Font? _trayBoldFont;
+    private readonly object _mediaLock = new();
 
     private bool _editMode;
     private bool _restoreSettingsAfterEdit;
     private bool _manualPaused;
     private bool _fullscreenPaused;
+    private HashSet<string> _occludedMonitors = new(StringComparer.OrdinalIgnoreCase);
     private bool _builtinActive;
     private string _lastLyricsTrackKey = "";
     private LyricsPayloadDto? _lastLyrics;
@@ -58,7 +67,12 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private long _browserPlayingUntilMonoMs;
     private long _browserConnectedUntilMonoMs;
-    private string _browserPlayingTrackKey = "";
+    private long _lastBrowserPingMonoMs;
+    private long _lastBrowserSeq;
+    private string _lastBrowserSite = "";
+    private int _lastBrowserTabId;
+    private long _mediaControlSeq;
+    private long _trackStartedMonoMs;
     private string _browserLastSig = "";
     private double _browserLastEmitPosMs = -9999;
     private double _browserLastRawPosMs = -9999;
@@ -70,9 +84,15 @@ public sealed class TrayApplicationContext : ApplicationContext
     private string _browserVideoId = "";
     private string _browserVideoTrackKey = "";
     private CancellationTokenSource? _aiAlignCts;
+    private string _aiAlignTriggeredKey = "";
     private long _lyricsFetchSeq;
     private long _skipGraceUntilMonoMs;
+    private long _browserSeekGraceUntilMonoMs;
+    private long _browserSeekStartedMonoMs;
+    private double _browserSeekTargetPosMs;
     private double _lastLyricsFetchedDurSec;
+    private string? _pendingSpectrumPacket;
+    private int _spectrumDrainScheduled;
 
     private readonly System.Threading.Timer _weatherTimer;
     private readonly System.Windows.Forms.Timer _bootTimer;
@@ -103,7 +123,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _trayIcon = new NotifyIcon
         {
             Icon = Program.LoadEmbeddedIcon(),
-            Text = "Plastinka — ЛКМ: настройки, ПКМ: меню",
+            Text = Tr("Plastinka — ЛКМ: настройки, ПКМ: меню", "Plastinka — Left-click: settings, Right-click: menu"),
             Visible = true
         };
         _trayIcon.MouseClick += (_, e) =>
@@ -113,12 +133,25 @@ public sealed class TrayApplicationContext : ApplicationContext
         _trayIcon.DoubleClick += (_, _) => ShowSettingsWindow();
         RebuildTrayMenu();
 
+        try
+        {
+            _showSettingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowSettingsEventName);
+            _showSettingsWaitHandle = ThreadPool.RegisterWaitForSingleObject(
+                _showSettingsEvent,
+                (_, timedOut) => { if (!timedOut) ShowSettingsWindow(); },
+                null,
+                Timeout.Infinite,
+                executeOnlyOnce: false);
+        }
+        catch { }
+
         WireEvents();
 
         _weatherTimer = new System.Threading.Timer(_ =>
         {
+            if (!_configService.Current.ShowWeather) return;
             try { _ = RefreshWeatherAsync(); } catch { }
-        }, null, 2000, 15 * 60 * 1000);
+        }, null, 2500, 15 * 60 * 1000);
 
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
@@ -130,14 +163,15 @@ public sealed class TrayApplicationContext : ApplicationContext
         };
         _bootTimer.Start();
 
-        // Watchdog protects surfaces from Win+D / 3-finger touchpad Show Desktop swipe minimization!
-        _healthTimer = new System.Windows.Forms.Timer { Interval = 450 };
+        // Watchdog protects surfaces from Win+D / 3-finger touchpad Show Desktop swipe minimization
+        _healthTimer = new System.Windows.Forms.Timer { Interval = 1500 };
         _healthTimer.Tick += (_, _) =>
         {
-            if (_editMode) return;
-            foreach (var s in _surfaces.ToArray())
+            if (_editMode || _manualPaused || _fullscreenPaused) return;
+            for (int i = 0; i < _surfaces.Count; i++)
             {
-                s.EnsureDesktopHealth(forceReattach: false);
+                if (!_surfaces[i].IsSuspended)
+                    _surfaces[i].EnsureDesktopHealth(forceReattach: false);
             }
         };
         _healthTimer.Start();
@@ -160,12 +194,17 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         _smtc.MediaChanged += OnSmtcMediaChanged;
         _proxy.BrowserMediaUpdated += OnBrowserMediaUpdated;
+        _proxy.ShowSettingsRequested += ShowSettingsWindow;
 
         _audio.CompactSpectrumUpdated += rawSpec =>
         {
             if (_manualPaused || _fullscreenPaused) return;
-            foreach (var s in _surfaces.ToArray())
-                s.SendRawString(rawSpec);
+            // Coalesce latest spectrum frame into ONE UI-thread dispatch across all active surfaces (drops stale frames!)
+            Interlocked.Exchange(ref _pendingSpectrumPacket, rawSpec);
+            if (Interlocked.Exchange(ref _spectrumDrainScheduled, 1) == 0)
+            {
+                RunOnUi(DrainSpectrumOnUi);
+            }
         };
 
         _winTheme.AccentColorChanged += hex =>
@@ -181,11 +220,11 @@ public sealed class TrayApplicationContext : ApplicationContext
                 RunOnUi(() =>
                 {
                     if (_editMode) return;
-                    foreach (var s in _surfaces.ToArray())
+                    for (int i = 0; i < _surfaces.Count; i++)
                     {
-                        s.EnsureDesktopHealth(forceReattach: true);
+                        _surfaces[i].EnsureDesktopHealth(forceReattach: true);
                     }
-                    _mouseHook.Enabled = _configService.Current.DesktopMode == "wallpaper";
+                    UpdateMouseHookEnabled();
                 });
             });
         };
@@ -193,25 +232,25 @@ public sealed class TrayApplicationContext : ApplicationContext
         _sysMon.StatsUpdated += stats =>
         {
             _lastStats = stats;
-            BroadcastAll("systemStats", stats);
+            // SettingsWindowApp ignores systemStats -> only send to live desktop surfaces!
+            BroadcastToSurfaces("systemStats", stats, skipSuspended: true);
         };
 
-        _sysMon.FullscreenPauseChanged += isFull =>
+        _sysMon.OccludedMonitorsChanged += occluded =>
         {
-            _fullscreenPaused = isFull;
-            UpdateAudioPauseState();
-            BroadcastAll("pauseState", new { paused = _manualPaused || _fullscreenPaused, manualPaused = _manualPaused, reason = isFull ? "fullscreen" : "" });
-            // Suspend WebView2 renderer ONLY when fullscreen game/app is running (~0% CPU/GPU!)
-            foreach (var s in _surfaces.ToArray())
-                s.SetWebViewSuspended(_fullscreenPaused);
+            RunOnUi(() =>
+            {
+                _occludedMonitors = new HashSet<string>(occluded, StringComparer.OrdinalIgnoreCase);
+                ApplyPerMonitorPauseStatesOnUi();
+            });
         };
 
         _mouseHook.MouseEvent += evt =>
         {
-            if (_editMode) return;
-            foreach (var s in _surfaces.ToArray())
+            if (_editMode || _manualPaused || _fullscreenPaused) return;
+            for (int i = 0; i < _surfaces.Count; i++)
             {
-                s.ForwardDesktopMouse(evt);
+                _surfaces[i].ForwardDesktopMouse(evt);
             }
         };
 
@@ -247,11 +286,15 @@ public sealed class TrayApplicationContext : ApplicationContext
                 "--autoplay-policy=no-user-gesture-required " +
                 "--disable-extensions --disable-component-update " +
                 "--disable-features=Translate,OptimizationHints,MediaRouter " +
-                "--js-flags=--max-old-space-size=96");
+                "--js-flags=--max-old-space-size=192");
             _webViewEnv = await CoreWebView2Environment.CreateAsync(null, userDataDir, envOpts);
 
-            _sysMon.SetAutoPauseEnabled(_configService.Current.AutoPauseFullscreen);
-            _smtc.SetPreferredSession(_configService.Current.SelectedSessionId);
+            var cfg = _configService.Current;
+            _sysMon.SetAutoPauseEnabled(cfg.AutoPauseFullscreen);
+            _sysMon.SetStatsEnabled(cfg.ShowSystemStats);
+            _audio.SetEcoMode(cfg.EcoFpsMode);
+            _audio.SetFingerprintEnabled(cfg.AiLyricsAlign && _aligner.IsAvailable);
+            _smtc.SetPreferredSession(cfg.SelectedSessionId);
 
             EnsureSettingsWindow();
             _settingsWindow?.ShowAndFocus();
@@ -259,18 +302,23 @@ public sealed class TrayApplicationContext : ApplicationContext
             SyncSurfacesToMonitors();
 
             _mouseHook.Start();
-            _mouseHook.Enabled = _configService.Current.DesktopMode == "wallpaper" && !_editMode;
-            _taskbarAutoHide.SetEnabled(_configService.Current.AutoHideTaskbar);
+            UpdateMouseHookEnabled();
+            _taskbarAutoHide.SetEnabled(cfg.AutoHideTaskbar);
 
             _audio.Start();
             _ = _smtc.InitializeAsync();
+            // Lazy-start AI aligner only when a line-only track actually needs alignment (saves GPU VRAM/RAM at boot!)
         }
         catch (Exception ex)
         {
             Program.LogError("TrayApplicationContext.StartAsync", ex);
             RunOnUi(() =>
             {
-                MessageBox.Show($"Ошибка запуска:\n{ex.Message}", "Живые обои", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(
+                    Tr($"Ошибка запуска:\n{ex.Message}", $"Startup error:\n{ex.Message}"),
+                    "Plastinka",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
             });
         }
     }
@@ -365,15 +413,23 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         if (_webViewEnv is null) return;
 
-        foreach (var existing in _surfaces)
-        {
-            try { existing.Close(); existing.Dispose(); } catch { }
-        }
-        _surfaces.Clear();
-
         var targets = ResolveTargetScreens();
         var all = Screen.AllScreens;
         var mode = _editMode ? "edit" : _configService.Current.DesktopMode;
+        var targetIds = targets.Select(GetMonitorId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // Reuse existing WebView2 surfaces for monitors that remain active (zero reload flicker on display changes!)
+        for (int i = _surfaces.Count - 1; i >= 0; i--)
+        {
+            if (!targetIds.Contains(_surfaces[i].MonitorId))
+            {
+                try { _surfaces[i].Close(); _surfaces[i].Dispose(); } catch { }
+                _surfaces.RemoveAt(i);
+            }
+        }
+
+        var existingById = _surfaces.ToDictionary(s => s.MonitorId, StringComparer.OrdinalIgnoreCase);
+        var ordered = new List<DesktopSurfaceForm>(targets.Count);
 
         for (int i = 0; i < targets.Count; i++)
         {
@@ -382,11 +438,18 @@ public sealed class TrayApplicationContext : ApplicationContext
             if (globalIndex < 0) globalIndex = i;
             var monId = GetMonitorId(screen);
 
+            if (existingById.TryGetValue(monId, out var reuse) && !reuse.IsDisposed)
+            {
+                reuse.UpdateScreen(screen, globalIndex);
+                ordered.Add(reuse);
+                continue;
+            }
+
             var form = new DesktopSurfaceForm(
                 screen,
                 globalIndex,
                 monId,
-                isPrimaryAudioHost: i == 0,
+                isPrimaryAudioHost: i == 0 && !ordered.Any(o => o.IsPrimaryAudioHost),
                 _webViewEnv,
                 _uiDistPath,
                 _devUrl);
@@ -395,10 +458,13 @@ public sealed class TrayApplicationContext : ApplicationContext
             form.SurfaceReady += f => SendSurfaceInit(f);
             form.Show();
             form.ApplySurfaceMode(mode);
-            _surfaces.Add(form);
+            ordered.Add(form);
         }
 
-        _mouseHook.Enabled = mode == "wallpaper";
+        _surfaces.Clear();
+        _surfaces.AddRange(ordered);
+
+        ApplyPerMonitorPauseStatesOnUi();
         RebuildTrayMenu();
     }
 
@@ -436,74 +502,141 @@ public sealed class TrayApplicationContext : ApplicationContext
     private void SendSettingsInit(SettingsWindowForm win) =>
         win.SendEnvelope("init", BuildInitObject("", 0, false));
 
+    private static bool IsBrowserSessionId(string? sessionId)
+    {
+        var sid = (sessionId ?? "").ToLowerInvariant();
+        if (sid.Contains("yandex") && sid.Contains("music")) return false; // Yandex Music Desktop is NOT a browser!
+        return sid.Contains("chrome") || sid.Contains("edge") || sid.Contains("yandex")
+            || sid.Contains("firefox") || sid.Contains("opera") || sid.Contains("brave")
+            || sid.Contains("youtube") || sid.StartsWith("browser-");
+    }
+
+    private static bool IsDedicatedDesktopMusicSession(string? sessionId)
+    {
+        var sid = (sessionId ?? "").ToLowerInvariant();
+        return sid.Contains("spotify")
+            || sid.Contains("applemusic")
+            || (sid.Contains("yandex") && sid.Contains("music"))
+            || sid.Contains("foobar")
+            || sid.Contains("aimp")
+            || sid.Contains("musicbee")
+            || sid.Contains("vlc");
+    }
+
+    private CancellationTokenSource ResetAiAlignCts()
+    {
+        var next = new CancellationTokenSource();
+        var prev = Interlocked.Exchange(ref _aiAlignCts, next);
+        if (prev is not null)
+        {
+            try { prev.Cancel(); } catch { }
+            try { prev.Dispose(); } catch { }
+        }
+        return next;
+    }
+
     private void OnSmtcMediaChanged(MediaStateDto media)
     {
-        if (_builtinActive)
+        bool shouldFetch = false;
+        bool isNewTrack = false;
+        bool sourceSwitchedToSmtc = false;
+        bool stoppedBuiltin = false;
+        bool clearFp = false;
+        double durSec = media.DurationMs / 1000.0;
+        LyricsPayloadDto? lyricsToResend = null;
+
+        lock (_mediaLock)
         {
-            if (media.Status == "Playing" && media.HasMedia)
+            if (_builtinActive)
             {
-                _builtinActive = false;
-                BroadcastToSurfaces("stopBuiltinAudio", new { });
+                if (media.Status == "Playing" && media.HasMedia)
+                {
+                    _builtinActive = false;
+                    stoppedBuiltin = true;
+                }
+                else
+                {
+                    return;
+                }
             }
-            else
+
+            if (Environment.TickCount64 < _browserPlayingUntilMonoMs)
             {
-                return;
+                bool isBrowserSmtc = IsBrowserSessionId(media.SessionId);
+                if (isBrowserSmtc || media.Status != "Playing")
+                    return;
+
+                // Dedicated desktop player (Spotify Desktop, Yandex Music Desktop, VLC, etc.) started playing -> hand over in 0ms!
+                _browserPlayingUntilMonoMs = 0;
+            }
+
+            if (media.HasMedia && !string.IsNullOrWhiteSpace(media.TrackKey))
+            {
+                if (!string.IsNullOrWhiteSpace(media.ThumbnailDataUrl))
+                {
+                    RememberResolvedCover(media.TrackKey, media.ThumbnailDataUrl);
+                }
+                else if (_resolvedCoverCache.TryGetValue(media.TrackKey, out var cachedCover))
+                {
+                    media.ThumbnailDataUrl = cachedCover;
+                }
+            }
+
+            string prevSource = _lastBroadcastMedia.Source;
+            string prevStatus = _lastBroadcastMedia.Status;
+            sourceSwitchedToSmtc = prevSource != "smtc";
+            _lastBroadcastMedia = media;
+
+            if (media.HasMedia && !string.IsNullOrWhiteSpace(media.TrackKey))
+            {
+                isNewTrack = media.TrackKey != _lastLyricsTrackKey;
+                bool recoveredRealDuration = !isNewTrack
+                    && (_lastLyrics is null || !_lastLyrics.Found || !_lastLyrics.Synced)
+                    && (_lastLyricsFetchedDurSec <= 10 || _lastLyricsFetchedDurSec > 1200)
+                    && durSec is >= 15 and <= 900;
+
+                if (isNewTrack)
+                {
+                    _lastLyricsTrackKey = media.TrackKey;
+                    _lastLyricsFetchedDurSec = durSec;
+                    _trackStartedMonoMs = Environment.TickCount64;
+                    shouldFetch = true;
+                    clearFp = true;
+                }
+                else if (recoveredRealDuration)
+                {
+                    _lastLyricsFetchedDurSec = durSec;
+                    shouldFetch = true;
+                }
+                else if (sourceSwitchedToSmtc && _lastLyrics is { Found: true } && _lastLyrics.TrackKey == media.TrackKey)
+                {
+                    lyricsToResend = _lastLyrics;
+                }
+
+                if (prevStatus != media.Status) clearFp = true;
             }
         }
 
-        // While a browser-extension tab is ACTIVELY PLAYING, ignore coarser SMTC duplicates of that same track —
-        // but NEVER block another player (Spotify Desktop, Telegram, VLC) or a DIFFERENT playing browser tab (VK, SoundCloud, etc.)!
-        if (Environment.TickCount64 < _browserPlayingUntilMonoMs)
-        {
-            var sid = (media.SessionId ?? "").ToLowerInvariant();
-            bool isBrowserSmtc = sid.Contains("chrome") || sid.Contains("edge") || sid.Contains("yandex")
-                || sid.Contains("firefox") || sid.Contains("opera") || sid.Contains("brave") || sid.Contains("youtube");
-            bool isSameBrowserTrack = isBrowserSmtc &&
-                (string.IsNullOrEmpty(_browserPlayingTrackKey) || media.TrackKey == _browserPlayingTrackKey);
-            if (isSameBrowserTrack || media.Status != "Playing")
-                return;
-
-            // Another player or another non-extension browser tab started playing — hand over immediately!
-            _browserPlayingUntilMonoMs = 0;
-            _browserPlayingTrackKey = "";
-        }
-
-        _lastBroadcastMedia = media;
+        if (clearFp) _audio.ClearFingerprintRing();
+        if (stoppedBuiltin) BroadcastToSurfaces("stopBuiltinAudio", new { });
         BroadcastAll("media", media);
 
-        if (media.HasMedia && !string.IsNullOrWhiteSpace(media.TrackKey))
+        if (isNewTrack)
         {
-            double durSec = media.DurationMs / 1000.0;
-            bool isNewTrack = media.TrackKey != _lastLyricsTrackKey;
-            bool recoveredRealDuration = !isNewTrack
-                && (_lastLyrics is null || !_lastLyrics.Found || !_lastLyrics.Synced)
-                && (_lastLyricsFetchedDurSec <= 10 || _lastLyricsFetchedDurSec > 1200)
-                && durSec is >= 15 and <= 900;
-
-            if (isNewTrack)
-            {
-                _lastLyricsTrackKey = media.TrackKey;
-                _lastLyricsFetchedDurSec = durSec;
-                _configService.RecordRecentTrack(
-                    media.Title,
-                    media.Artist,
-                    "",
-                    durSec,
-                    media.AppName);
-                BroadcastAll("config", _configService.Current);
-                _ = FetchAndBroadcastLyricsAsync(media.TrackKey, media.Title, media.Artist, media.Album, durSec, bypassCache: false, originalRawTitle: media.RawTitle);
-            }
-            else if (recoveredRealDuration)
-            {
-                // Track initially fired with stale/zero duration on Next/Prev -> re-fetch now that real duration arrived!
-                _lastLyricsFetchedDurSec = durSec;
-                _ = FetchAndBroadcastLyricsAsync(media.TrackKey, media.Title, media.Artist, media.Album, durSec, bypassCache: false, originalRawTitle: media.RawTitle);
-            }
-            else if (_lastLyrics is { Found: true } && _lastLyrics.TrackKey == media.TrackKey)
-            {
-                // Keep UI guaranteed in sync when switching back/forth between SMTC and browser sources
-                BroadcastAll("lyrics", _lastLyrics);
-            }
+            _configService.RecordRecentTrack(media.Title, media.Artist, "", durSec, media.AppName);
+            BroadcastAll("config", _configService.Current);
+        }
+        if (media.HasMedia && !string.IsNullOrWhiteSpace(media.TrackKey) && string.IsNullOrWhiteSpace(media.ThumbnailDataUrl))
+        {
+            _ = EnsureTrackCoverAsync(media.TrackKey, media.Title, media.Artist, media.Album, "", delayMs: 1650);
+        }
+        if (shouldFetch)
+        {
+            _ = FetchAndBroadcastLyricsAsync(media.TrackKey, media.Title, media.Artist, media.Album, durSec, bypassCache: false, originalRawTitle: media.RawTitle);
+        }
+        else if (lyricsToResend is not null)
+        {
+            BroadcastAll("lyrics", lyricsToResend);
         }
     }
 
@@ -512,183 +645,334 @@ public sealed class TrayApplicationContext : ApplicationContext
         var (cleanTitle, cleanArtist) = SmtcMediaService.CleanMetadata(b.Title ?? "", b.Artist ?? "", b.Site ?? "browser");
         if (string.IsNullOrWhiteSpace(cleanTitle)) return;
 
-        if (_builtinActive)
-        {
-            if (b.Status == "Playing")
-            {
-                _builtinActive = false;
-                BroadcastToSurfaces("stopBuiltinAudio", new { });
-            }
-            else
-            {
-                return;
-            }
-        }
+        // Ignore generic browser tab placeholders like "(1) YouTube", "Spotify", "Advertisement"
+        var normTitleLower = System.Text.RegularExpressions.Regex.Replace(cleanTitle.Trim().ToLowerInvariant(), @"^\(\d+\)\s*", "");
+        if (string.IsNullOrWhiteSpace(cleanArtist) && normTitleLower is
+            "youtube" or "youtube music" or "spotify" or "spotify – web player" or "yandex music" or "яндекс музыка" or "advertisement" or "реклама")
+            return;
 
         long nowMono = Environment.TickCount64;
         long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         bool isPlaying = b.Status == "Playing";
-        _browserConnectedUntilMonoMs = nowMono + 4000;
 
-        // If this browser tab is PAUSED, NEVER let it hijack another actively playing app/tab —
-        // EXCEPT during the brief 1.8s Next/Prev buffering grace window right after skipping a track!
-        if (!isPlaying)
-        {
-            if (nowMono > _skipGraceUntilMonoMs)
-            {
-                _browserPlayingUntilMonoMs = 0;
-                _browserPlayingTrackKey = "";
-            }
-            if (_smtc.CurrentState.HasMedia && _smtc.CurrentState.Status == "Playing" && nowMono > _skipGraceUntilMonoMs)
-                return;
-        }
-
-        double rate = b.PlaybackRate is >= 0.25 and <= 3.0 ? b.PlaybackRate : 1.0;
-        double posMs = Math.Max(0, b.PositionMs);
-        if (isPlaying && b.SentAtUnixMs > 0)
-        {
-            double lag = Math.Clamp(nowUnix - b.SentAtUnixMs, 0, 300);
-            posMs += lag * rate;
-        }
-        if (b.DurationMs > 0) posMs = Math.Min(b.DurationMs, posMs);
-
-        var trackKey = $"{cleanArtist.ToLowerInvariant()}|{cleanTitle.ToLowerInvariant()}";
-        if (!string.IsNullOrWhiteSpace(b.VideoId))
-        {
-            _browserVideoId = b.VideoId.Trim();
-            _browserVideoTrackKey = trackKey;
-        }
-        else if (trackKey != _browserVideoTrackKey)
-        {
-            _browserVideoId = "";
-            _browserVideoTrackKey = trackKey;
-        }
-        if (isPlaying)
-        {
-            _browserPlayingUntilMonoMs = nowMono + 2600;
-            _browserPlayingTrackKey = trackKey;
-        }
-        var coverUrl = !string.IsNullOrWhiteSpace(b.ArtworkUrl)
-            ? b.ArtworkUrl
-            : (_smtc.CurrentState.TrackKey == trackKey ? _smtc.CurrentState.ThumbnailDataUrl : "");
-
-        var media = new MediaStateDto
-        {
-            HasMedia = true,
-            Source = "browser",
-            SessionId = "browser-" + (b.Site ?? "web"),
-            AppName = string.IsNullOrWhiteSpace(b.AppName) ? "Браузер (мост)" : $"{b.AppName} · мост",
-            RawTitle = b.Title ?? cleanTitle,
-            Title = cleanTitle,
-            Artist = cleanArtist,
-            Album = b.Album ?? "",
-            TrackKey = trackKey,
-            Status = b.Status == "Playing" ? "Playing" : "Paused",
-            PositionMs = posMs,
-            DurationMs = Math.Max(0, b.DurationMs),
-            PlaybackRate = rate,
-            LastUpdatedUnixMs = nowUnix,
-            ThumbnailDataUrl = coverUrl,
-            CanSeek = true,
-            IsShuffle = false,
-            RepeatMode = "None",
-            Sessions = _smtc.CurrentState.Sessions
-        };
-
-        // Capture any official lyrics sent from the browser page (e.g. Spotify / Yandex / YouTube Music native sync!)
+        bool stoppedBuiltin = false;
+        bool shouldEmit = false;
+        bool isNewTrack = false;
+        bool shouldFetch = false;
         bool gotFreshPageLyrics = false;
-        if (!string.IsNullOrWhiteSpace(b.PageLyrics) || (b.SyncedLines is { Count: >= 3 }))
+        bool clearFp = false;
+        MediaStateDto? mediaToEmit = null;
+        LyricsPayloadDto? lyricsSnapshot = null;
+        string trackKey = "";
+        double durSec = 0;
+
+        lock (_mediaLock)
         {
-            if (trackKey != _browserLyricsTrackKey ||
-                (b.SyncedLines is { Count: >= 3 } && (_browserSyncedLines is null || _browserSyncedLines.Count < 3)) ||
-                (!string.IsNullOrWhiteSpace(b.PageLyrics) && string.IsNullOrWhiteSpace(_browserPageLyrics)))
+            // Drop out-of-order HTTP extension updates when seq is provided
+            if (b.Seq > 0 && b.TabId > 0 && b.TabId == _lastBrowserTabId && b.Seq < _lastBrowserSeq && (nowMono - _lastBrowserPingMonoMs) < 5000)
+                return;
+            if (b.Seq > 0) _lastBrowserSeq = b.Seq;
+
+            _lastBrowserPingMonoMs = nowMono;
+            _browserConnectedUntilMonoMs = nowMono + 8000;
+
+            if (string.IsNullOrWhiteSpace(cleanArtist) &&
+                !string.IsNullOrWhiteSpace(_lastBroadcastMedia.Artist) &&
+                string.Equals(_lastBroadcastMedia.Title, cleanTitle, StringComparison.OrdinalIgnoreCase))
             {
-                _browserLyricsTrackKey = trackKey;
-                _browserPageLyrics = b.PageLyrics ?? "";
-                _browserSyncedLines = b.SyncedLines;
-                _browserSyncedSource = b.SyncedSource ?? "";
-                gotFreshPageLyrics = true;
+                cleanArtist = _lastBroadcastMedia.Artist;
             }
-        }
-        else if (trackKey != _browserLyricsTrackKey)
-        {
-            _browserLyricsTrackKey = trackKey;
-            _browserPageLyrics = "";
-            _browserSyncedLines = null;
-            _browserSyncedSource = "";
-        }
 
-        // Guard against frozen/integer-second browser counters snapping the smooth JS clock backwards!
-        bool rawPosUnchanged = Math.Abs(b.PositionMs - _browserLastRawPosMs) < 1.0 && media.TrackKey == _lastLyricsTrackKey;
-        _browserLastRawPosMs = b.PositionMs;
+            trackKey = $"{cleanArtist.ToLowerInvariant()}|{cleanTitle.ToLowerInvariant()}";
 
-        var sig = $"{media.TrackKey}|{media.Status}|{media.PlaybackRate:0.00}|{media.ThumbnailDataUrl}";
-        double estPos = _browserLastEmitPosMs;
-        if (media.Status == "Playing" && _browserLastEmitMonoMs > 0)
-            estPos += Math.Max(0, nowMono - _browserLastEmitMonoMs) * rate;
-
-        double drift = posMs - estPos;
-        // Tight 75ms drift lock when real <video>/timeline position updates so lyrics stay razor-synced!
-        bool genuineDrift = (!rawPosUnchanged && Math.Abs(drift) > 75)
-            || (Math.Abs(drift) > 190 && !(rawPosUnchanged && media.Status == "Playing" && Math.Abs(drift) < 1300));
-
-        // Only emit on track/status/rate/cover change OR genuine drift — and never let an unchanged paused browser tab steal focus from SMTC!
-        bool changedFromBrowser = sig != _browserLastSig || genuineDrift;
-        bool shouldEmit = isPlaying
-            ? (changedFromBrowser || _lastBroadcastMedia.Source != "browser")
-            : (_lastBroadcastMedia.Source == "browser" && changedFromBrowser);
-
-        if (!shouldEmit && !isPlaying && _lastBroadcastMedia.Source != "browser")
-            return;
-
-        bool isNewTrack = trackKey != _lastLyricsTrackKey;
-        if (isNewTrack) shouldEmit = true;
-
-        _lastBroadcastMedia = media;
-        if (shouldEmit)
-        {
-            _browserLastSig = sig;
-            _browserLastEmitPosMs = posMs;
-            _browserLastEmitMonoMs = nowMono;
-            BroadcastAll("media", media);
-        }
-
-        double durSec = media.DurationMs / 1000.0;
-        bool recoveredRealDuration = !isNewTrack
-            && (_lastLyrics is null || !_lastLyrics.Found || !_lastLyrics.Synced)
-            && (_lastLyricsFetchedDurSec <= 10 || _lastLyricsFetchedDurSec > 1200)
-            && durSec is >= 15 and <= 900;
-
-        if (isNewTrack)
-        {
-            _lastLyricsTrackKey = trackKey;
-            _lastLyricsFetchedDurSec = durSec;
-            _configService.RecordRecentTrack(
-                media.Title,
-                media.Artist,
-                "",
-                durSec,
-                b.AppName ?? "YouTube Music");
-            BroadcastAll("config", _configService.Current);
-            _ = FetchAndBroadcastLyricsAsync(media.TrackKey, media.Title, media.Artist, media.Album, durSec, bypassCache: false, originalRawTitle: media.RawTitle);
-        }
-        else if (recoveredRealDuration)
-        {
-            _lastLyricsFetchedDurSec = durSec;
-            _ = FetchAndBroadcastLyricsAsync(media.TrackKey, media.Title, media.Artist, media.Album, durSec, bypassCache: false, originalRawTitle: media.RawTitle);
-        }
-        else if (gotFreshPageLyrics)
-        {
-            // Native master-locked synced lyrics from Spotify Web / Yandex Music / YouTube just arrived!
-            // Upgrade missing/line-only lyrics immediately, OR lock word-level karaoke (Apple/QQ) to the native master offset (0% CPU)!
-            var pageFallback = BuildBrowserLyricsFallback(trackKey, media.DurationMs);
-            if (pageFallback is not null)
+            // Always harvest official synced/page lyrics when matching current track (even if Spotify Desktop owns playback via Connect!)
+            if (trackKey != _browserLyricsTrackKey)
             {
-                var reconciled = ReconcileWithNativeBrowserSync(_lastLyrics, pageFallback);
-                if (reconciled is not null)
+                if (isPlaying || trackKey == _lastLyricsTrackKey)
                 {
-                    _lastLyrics = reconciled;
-                    BroadcastAll("lyrics", reconciled);
+                    _browserLyricsTrackKey = trackKey;
+                    _browserPageLyrics = "";
+                    _browserSyncedLines = null;
+                    _browserSyncedSource = "";
+                }
+            }
+            if (trackKey == _browserLyricsTrackKey)
+            {
+                bool incomingHasSynced = b.SyncedLines is { Count: >= 3 };
+                bool syncedChanged = incomingHasSynced && (
+                    _browserSyncedLines is null ||
+                    _browserSyncedLines.Count != b.SyncedLines!.Count ||
+                    !string.Equals(_browserSyncedSource, b.SyncedSource ?? "", StringComparison.Ordinal) ||
+                    (_browserSyncedLines.Count > 0 && !string.Equals(_browserSyncedLines[0].Text, b.SyncedLines[0].Text, StringComparison.Ordinal)));
+                var trimmedPage = (b.PageLyrics ?? "").Trim();
+                bool pageLyricsChanged = trimmedPage.Length >= 25 && !string.Equals(trimmedPage, _browserPageLyrics, StringComparison.Ordinal);
+
+                if (syncedChanged || pageLyricsChanged)
+                {
+                    if (syncedChanged)
+                    {
+                        _browserSyncedLines = b.SyncedLines;
+                        _browserSyncedSource = b.SyncedSource ?? "";
+                    }
+                    if (pageLyricsChanged)
+                    {
+                        _browserPageLyrics = trimmedPage;
+                    }
+                    gotFreshPageLyrics = true;
+                }
+            }
+
+            // 1. Honor explicit user session selection: if pinned to a non-browser app (e.g. Spotify.exe), never hijack playback!
+            var selectedSid = _configService.Current.SelectedSessionId;
+            bool pinnedNonBrowser = !string.IsNullOrWhiteSpace(selectedSid)
+                && !string.Equals(selectedSid, "auto", StringComparison.OrdinalIgnoreCase)
+                && !IsBrowserSessionId(selectedSid);
+            if (pinnedNonBrowser)
+            {
+                // Still allow native lyrics reconciliation below if it matches the currently playing desktop track
+                if (!gotFreshPageLyrics || trackKey != _lastLyricsTrackKey) return;
+                lyricsSnapshot = _lastLyrics;
+                durSec = _lastBroadcastMedia.DurationMs / 1000.0;
+                mediaToEmit = _lastBroadcastMedia;
+                goto HandleLyricsOnly;
+            }
+
+            // 2. STOP Spotify Connect / muted tab ping-pong against Spotify Desktop / Apple Music / Yandex Desktop!
+            var smtcState = _smtc.CurrentState;
+            bool desktopMusicPlaying = smtcState.HasMedia && smtcState.Status == "Playing" && IsDedicatedDesktopMusicSession(smtcState.SessionId);
+            if (desktopMusicPlaying && (b.IsRemoteConnect || b.Audible == false))
+            {
+                if (!gotFreshPageLyrics || trackKey != _lastLyricsTrackKey) return;
+                lyricsSnapshot = _lastLyrics;
+                durSec = smtcState.DurationMs / 1000.0;
+                mediaToEmit = _lastBroadcastMedia;
+                goto HandleLyricsOnly;
+            }
+
+            if (_builtinActive)
+            {
+                if (isPlaying)
+                {
+                    _builtinActive = false;
+                    stoppedBuiltin = true;
+                }
+                else
+                {
+                    return;
+                }
+            }
+
+            if (!isPlaying)
+            {
+                if (nowMono > _skipGraceUntilMonoMs)
+                    _browserPlayingUntilMonoMs = 0;
+                if (smtcState.HasMedia && smtcState.Status == "Playing" && nowMono > _skipGraceUntilMonoMs)
+                    return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(b.Site)) _lastBrowserSite = b.Site.Trim();
+            if (b.TabId > 0) _lastBrowserTabId = b.TabId;
+
+            double rate = b.PlaybackRate is >= 0.25 and <= 3.0 ? b.PlaybackRate : 1.0;
+            double posMs = Math.Max(0, b.PositionMs);
+            if (isPlaying && b.SentAtUnixMs > 0)
+            {
+                double lag = Math.Clamp(nowUnix - b.SentAtUnixMs, 0, 350);
+                posMs += lag * rate;
+            }
+            if (b.DurationMs > 0) posMs = Math.Min(b.DurationMs, posMs);
+
+            if (!string.IsNullOrWhiteSpace(b.VideoId))
+            {
+                _browserVideoId = b.VideoId.Trim();
+                _browserVideoTrackKey = trackKey;
+            }
+            else if (trackKey != _browserVideoTrackKey)
+            {
+                _browserVideoId = "";
+                _browserVideoTrackKey = trackKey;
+            }
+            if (isPlaying)
+                _browserPlayingUntilMonoMs = nowMono + 3200;
+
+            // Hold optimistic seek position cleanly using dedicated _browserSeekStartedMonoMs (never drifts back on intermediate emits!)
+            if (nowMono < _browserSeekGraceUntilMonoMs && trackKey == _lastLyricsTrackKey)
+            {
+                if (Math.Abs(posMs - _browserSeekTargetPosMs) <= 3500)
+                {
+                    _browserSeekGraceUntilMonoMs = 0;
+                }
+                else
+                {
+                    double elapsedSinceSeek = isPlaying ? Math.Max(0, nowMono - _browserSeekStartedMonoMs) * rate : 0;
+                    posMs = _browserSeekTargetPosMs + elapsedSinceSeek;
+                    if (b.DurationMs > 0) posMs = Math.Min(b.DurationMs, posMs);
+                }
+            }
+
+            bool isSpotifyWeb = string.Equals(b.Site, "spotify", StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrWhiteSpace(b.ArtworkUrl) && b.ArtworkUrl.Contains("scdn.co", StringComparison.OrdinalIgnoreCase));
+            string smtcCover = smtcState.TrackKey == trackKey ? (smtcState.ThumbnailDataUrl ?? "") : "";
+            string coverUrl;
+            if (_resolvedCoverCache.TryGetValue(trackKey, out var cachedLocalCover) &&
+                cachedLocalCover.StartsWith($"http://127.0.0.1:{_proxy.Port}/", StringComparison.OrdinalIgnoreCase))
+            {
+                coverUrl = cachedLocalCover;
+            }
+            else if (isSpotifyWeb)
+            {
+                // On Spotify Web, prefer already-decoded local Chrome SMTC cover immediately (works even with browser-only VPN!)
+                // while background-proxying i.scdn.co HD cover / iTunes 600x600 fallback into local /cover?v=...
+                coverUrl = !string.IsNullOrWhiteSpace(smtcCover) ? smtcCover : (b.ArtworkUrl ?? "");
+            }
+            else
+            {
+                coverUrl = !string.IsNullOrWhiteSpace(b.ArtworkUrl) ? b.ArtworkUrl : smtcCover;
+            }
+
+            var media = new MediaStateDto
+            {
+                HasMedia = true,
+                Source = "browser",
+                SessionId = "browser-" + (b.Site ?? "web"),
+                AppName = string.IsNullOrWhiteSpace(b.AppName) ? "Browser (bridge)" : $"{b.AppName} · bridge",
+                RawTitle = b.Title ?? cleanTitle,
+                Title = cleanTitle,
+                Artist = cleanArtist,
+                Album = b.Album ?? "",
+                TrackKey = trackKey,
+                Status = isPlaying ? "Playing" : "Paused",
+                PositionMs = posMs,
+                DurationMs = Math.Max(0, b.DurationMs),
+                PlaybackRate = rate,
+                LastUpdatedUnixMs = nowUnix,
+                ThumbnailDataUrl = coverUrl,
+                CanSeek = true,
+                IsShuffle = false,
+                RepeatMode = "None",
+                Sessions = smtcState.Sessions
+            };
+
+            bool rawPosUnchanged = Math.Abs(b.PositionMs - _browserLastRawPosMs) < 1.0 && media.TrackKey == _lastLyricsTrackKey;
+            _browserLastRawPosMs = b.PositionMs;
+
+            var sig = $"{media.TrackKey}|{media.Status}|{Math.Round(media.DurationMs / 1000.0)}|{media.PlaybackRate:0.00}|{media.ThumbnailDataUrl}";
+            double estPos = _browserLastEmitPosMs;
+            if (media.Status == "Playing" && _browserLastEmitMonoMs > 0)
+                estPos += Math.Max(0, nowMono - _browserLastEmitMonoMs) * rate;
+
+            double drift = posMs - estPos;
+            // Tight 45ms drift lock when real <video>/timeline position updates so lyrics never lag!
+            bool genuineDrift = (!rawPosUnchanged && Math.Abs(drift) > 45)
+                || (Math.Abs(drift) > 160 && !(rawPosUnchanged && media.Status == "Playing" && Math.Abs(drift) < 1300));
+
+            bool changedFromBrowser = sig != _browserLastSig || genuineDrift;
+            shouldEmit = isPlaying
+                ? (changedFromBrowser || _lastBroadcastMedia.Source != "browser")
+                : (_lastBroadcastMedia.Source == "browser" && changedFromBrowser);
+
+            if (!shouldEmit && !isPlaying && _lastBroadcastMedia.Source != "browser")
+                return;
+
+            isNewTrack = trackKey != _lastLyricsTrackKey;
+            if (isNewTrack) shouldEmit = true;
+
+            if (_lastBroadcastMedia.Status != media.Status) clearFp = true;
+            _lastBroadcastMedia = media;
+            mediaToEmit = media;
+
+            if (shouldEmit)
+            {
+                _browserLastSig = sig;
+                _browserLastEmitPosMs = posMs;
+                _browserLastEmitMonoMs = nowMono;
+            }
+
+            durSec = media.DurationMs / 1000.0;
+            bool recoveredRealDuration = !isNewTrack
+                && (_lastLyrics is null || !_lastLyrics.Found || !_lastLyrics.Synced)
+                && (_lastLyricsFetchedDurSec <= 10 || _lastLyricsFetchedDurSec > 1200)
+                && durSec is >= 15 and <= 900;
+
+            if (isNewTrack)
+            {
+                _lastLyricsTrackKey = trackKey;
+                _lastLyricsFetchedDurSec = durSec;
+                _trackStartedMonoMs = nowMono;
+                shouldFetch = true;
+                clearFp = true;
+            }
+            else if (recoveredRealDuration)
+            {
+                _lastLyricsFetchedDurSec = durSec;
+                shouldFetch = true;
+            }
+            else if (gotFreshPageLyrics)
+            {
+                lyricsSnapshot = _lastLyrics;
+            }
+
+        HandleLyricsOnly:;
+        }
+
+        if (clearFp) _audio.ClearFingerprintRing();
+        if (stoppedBuiltin) BroadcastToSurfaces("stopBuiltinAudio", new { });
+        if (shouldEmit && mediaToEmit is not null)
+            BroadcastAll("media", mediaToEmit);
+
+        if (isNewTrack && mediaToEmit is not null)
+        {
+            _configService.RecordRecentTrack(mediaToEmit.Title, mediaToEmit.Artist, "", durSec, b.AppName ?? "YouTube Music");
+            BroadcastAll("config", _configService.Current);
+        }
+
+        if (mediaToEmit is not null && !string.IsNullOrWhiteSpace(mediaToEmit.TrackKey) &&
+            (string.IsNullOrWhiteSpace(mediaToEmit.ThumbnailDataUrl) ||
+             (string.Equals(b.Site, "spotify", StringComparison.OrdinalIgnoreCase) &&
+              !mediaToEmit.ThumbnailDataUrl.StartsWith($"http://127.0.0.1:{_proxy.Port}/", StringComparison.OrdinalIgnoreCase)) ||
+             (b.ArtworkUrl?.Contains("scdn.co", StringComparison.OrdinalIgnoreCase) == true &&
+              !_resolvedCoverCache.ContainsKey(mediaToEmit.TrackKey))))
+        {
+            _ = EnsureTrackCoverAsync(
+                mediaToEmit.TrackKey,
+                mediaToEmit.Title,
+                mediaToEmit.Artist,
+                mediaToEmit.Album,
+                b.ArtworkUrl ?? "",
+                delayMs: string.IsNullOrWhiteSpace(b.ArtworkUrl) ? 1100 : 0);
+        }
+
+        if (shouldFetch && mediaToEmit is not null)
+        {
+            _ = FetchAndBroadcastLyricsAsync(mediaToEmit.TrackKey, mediaToEmit.Title, mediaToEmit.Artist, mediaToEmit.Album, durSec, bypassCache: false, originalRawTitle: mediaToEmit.RawTitle);
+        }
+        else if (gotFreshPageLyrics && mediaToEmit is not null)
+        {
+            bool alreadyWordAi = lyricsSnapshot is { Found: true, HasWordTiming: true } &&
+                                 lyricsSnapshot.Source.StartsWith("AI", StringComparison.OrdinalIgnoreCase);
+            if (!alreadyWordAi)
+            {
+                var pageFallback = BuildBrowserLyricsFallback(trackKey, mediaToEmit.DurationMs);
+                if (pageFallback is not null)
+                {
+                    var reconciled = ReconcileWithNativeBrowserSync(lyricsSnapshot, pageFallback);
+                    if (reconciled is not null)
+                    {
+                        lock (_mediaLock) { _lastLyrics = reconciled; }
+                        BroadcastAll("lyrics", reconciled);
+
+                        if (!reconciled.HasWordTiming &&
+                            reconciled.Source.StartsWith("Spotify", StringComparison.OrdinalIgnoreCase) &&
+                            !_fullscreenPaused &&
+                            _configService.Current.AiLyricsAlign &&
+                            _aligner.IsAvailable)
+                        {
+                            var cts = ResetAiAlignCts();
+                            var videoId = trackKey == _browserVideoTrackKey ? _browserVideoId : "";
+                            double safeDur = durSec is >= 15 and <= 1080 ? durSec : 0;
+                            _ = RunBackgroundAiAlignAsync(trackKey, mediaToEmit.Title, mediaToEmit.Artist, videoId, safeDur, reconciled, cts.Token);
+                        }
+                    }
                 }
             }
         }
@@ -701,7 +985,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             if (char.IsLetterOrDigit(ch))
             {
-                sb.Append(char.ToLowerInvariant(ch));
+                var lo = char.ToLowerInvariant(ch);
+                sb.Append(lo == 'ё' ? 'е' : lo);
                 if (sb.Length >= 20) break;
             }
         }
@@ -721,13 +1006,24 @@ public sealed class TrayApplicationContext : ApplicationContext
             return nativeBrowser;
 
         if (!nativeBrowser.Synced || nativeBrowser.Lines.Count < 3)
-            return !current.Synced && !string.IsNullOrWhiteSpace(nativeBrowser.PlainLyrics) ? nativeBrowser : null;
+        {
+            // Never overwrite a full LRCLIB plain-lyrics text (e.g. 42 lines) with a truncated 5-line Spotify Free preview!
+            if (!current.Synced && !string.IsNullOrWhiteSpace(nativeBrowser.PlainLyrics) &&
+                nativeBrowser.PlainLyrics.Length > (current.PlainLyrics?.Length ?? 0))
+            {
+                return nativeBrowser;
+            }
+            return null;
+        }
 
-        bool isNativeMaster = nativeBrowser.Source.Contains("родные", StringComparison.OrdinalIgnoreCase);
+        bool isNativeMaster = nativeBrowser.Source.Contains("native", StringComparison.OrdinalIgnoreCase)
+            || nativeBrowser.Source.Contains("родные", StringComparison.OrdinalIgnoreCase)
+            || nativeBrowser.Source.StartsWith("Spotify", StringComparison.OrdinalIgnoreCase);
 
         if (!current.Synced)
             return nativeBrowser;
 
+        // If current is ONLY line-synced (e.g. LRCLIB / Apple Line), prefer Spotify/Yandex exact native master!
         if (!current.HasWordTiming)
             return isNativeMaster ? nativeBrowser : null;
 
@@ -735,23 +1031,36 @@ public sealed class TrayApplicationContext : ApplicationContext
         if (!isNativeMaster || current.Lines.Count < 4)
             return null;
 
-        var nativeByKey = new Dictionary<string, double>(StringComparer.Ordinal);
+        // Store ALL occurrences per normalized line so repeated choruses match their CLOSEST timestamp (never skewing negative!)
+        var nativeByKey = new Dictionary<string, List<double>>(StringComparer.Ordinal);
         foreach (var nl in nativeBrowser.Lines)
         {
             var k = CompactNormLine(nl.Text);
-            if (k.Length >= 6 && !nativeByKey.ContainsKey(k))
-                nativeByKey[k] = nl.TimeMs;
+            if (k.Length >= 6)
+            {
+                if (!nativeByKey.TryGetValue(k, out var list))
+                {
+                    list = new List<double>(2);
+                    nativeByKey[k] = list;
+                }
+                list.Add(nl.TimeMs);
+            }
         }
 
         var deltas = new List<double>();
         foreach (var cl in current.Lines)
         {
             var k = CompactNormLine(cl.Text);
-            if (k.Length >= 6 && nativeByKey.TryGetValue(k, out var nativeMs))
+            if (k.Length >= 6 && nativeByKey.TryGetValue(k, out var times))
             {
-                double d = nativeMs - cl.TimeMs;
-                if (Math.Abs(d) <= 15_000)
-                    deltas.Add(d);
+                double bestD = double.MaxValue;
+                foreach (var nt in times)
+                {
+                    double d = nt - cl.TimeMs;
+                    if (Math.Abs(d) < Math.Abs(bestD)) bestD = d;
+                }
+                if (Math.Abs(bestD) <= 15_000)
+                    deltas.Add(bestD);
             }
         }
 
@@ -789,7 +1098,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                 Found = true,
                 Synced = true,
                 HasWordTiming = true,
-                Source = $"{current.Source} · авто-сдвиг {(median >= 0 ? "+" : "")}{Math.Round(median / 1000.0, 1)}с",
+                Source = $"{current.Source} · auto-offset {(median >= 0 ? "+" : "")}{Math.Round(median / 1000.0, 1).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}s",
                 Lines = shiftedLines,
                 PlainLyrics = current.PlainLyrics
             };
@@ -804,6 +1113,8 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         if (_browserSyncedLines is { Count: >= 3 })
         {
+            var meta = _browserSyncedLines.Select(l => (Math.Max(0.0, l.TimeMs), l.Text)).ToList();
+            double songPace = LyricsService.ComputeSongMsPerSyllable(meta);
             var lines = new List<LyricsLineDto>(_browserSyncedLines.Count);
             for (int i = 0; i < _browserSyncedLines.Count; i++)
             {
@@ -813,10 +1124,11 @@ public sealed class TrayApplicationContext : ApplicationContext
                     ? Math.Max(startMs + 400, _browserSyncedLines[i + 1].TimeMs)
                     : Math.Max(startMs + 4000, durationMs);
                 double gap = Math.Max(450, nextTime - startMs);
-                double maxCleanEnd = startMs + Math.Max(300, gap - 20.0);
+                double maxCleanEnd = startMs + Math.Max(300, gap - 22.0);
+                double localPace = LyricsService.ComputeLocalMsPerSyllable(meta, i, songPace);
                 double endMs = cur.EndMs > cur.TimeMs
                     ? Math.Min(maxCleanEnd, Math.Max(startMs + 300, cur.EndMs))
-                    : Math.Min(maxCleanEnd, startMs + Math.Min(gap * 0.92, 6000));
+                    : startMs + LyricsService.EstimateLineVocalSpanMs(cur.Text, gap, localPace);
                 var words = cur.Words is { Count: > 0 }
                     ? cur.Words
                     : LyricsService.InterpolateWordsForLine(cur.Text, startMs, endMs);
@@ -836,7 +1148,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                 Found = true,
                 Synced = true,
                 HasWordTiming = hasWords,
-                Source = string.IsNullOrWhiteSpace(_browserSyncedSource) ? "Браузер (родные)" : _browserSyncedSource,
+                Source = string.IsNullOrWhiteSpace(_browserSyncedSource) ? "Browser (native)" : _browserSyncedSource,
                 Lines = lines,
                 PlainLyrics = string.Join("\n", lines.Select(l => l.Text))
             };
@@ -851,7 +1163,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                 TrackKey = trackKey,
                 Found = true,
                 Synced = false,
-                Source = "Браузер (без таймкодов)",
+                Source = "Browser (unsynced)",
                 PlainLyrics = _browserPageLyrics.Trim()
             };
         }
@@ -864,20 +1176,21 @@ public sealed class TrayApplicationContext : ApplicationContext
         // Monotonic request generation guarantees rapid Next/Prev skips NEVER let an older fetch overwrite or blank out the new track!
         long mySeq = Interlocked.Increment(ref _lyricsFetchSeq);
 
-        // Cancel any in-flight background AI alignment for a previous track immediately!
-        try { _aiAlignCts?.Cancel(); _aiAlignCts?.Dispose(); } catch { }
-        _aiAlignCts = new CancellationTokenSource();
-        var ct = _aiAlignCts.Token;
+        // Cancel any in-flight background AI alignment safely via atomic swap (zero ObjectDisposedException!)
+        var ct = ResetAiAlignCts().Token;
 
         // Immediately clear previous track's lyrics so old lyrics NEVER linger or play on the new song!
         _lastLyrics = null;
         BroadcastAll("lyricsLoading", new { trackKey });
 
+        // Guard against bogus >20-minute non-music carryover duration poisoning duration matching!
+        double safeDurationSec = durationSec is >= 15 and <= 1080 ? durationSec : 0;
+
         var curVideoId = trackKey == _browserVideoTrackKey ? _browserVideoId : "";
         if (bypassCache)
             _aligner.InvalidateCache(trackKey, curVideoId);
 
-        // 0. Instant 0ms return if this exact track (+ videoId) was already AI-aligned on a previous listen!
+        // 0. Instant 0ms return if this exact track (+ videoId) was already MDX-vocal AI-aligned on a previous listen!
         if (_configService.Current.AiLyricsAlign && !bypassCache)
         {
             var aiCached = _aligner.TryGetCachedAligned(trackKey, curVideoId);
@@ -886,12 +1199,26 @@ public sealed class TrayApplicationContext : ApplicationContext
                 LyricsService.EnsureCleanTailFinish(aiCached.Lines);
                 _lastLyrics = aiCached;
                 BroadcastAll("lyrics", aiCached);
+                BroadcastAll("aiProgress", new { trackKey, stage = "cached", progress = 1.0, deviceLabel = "Кэш (0 мс)" });
                 return;
             }
         }
 
-        // Guard against bogus >20-minute non-music carryover duration poisoning duration matching!
-        double safeDurationSec = durationSec is >= 15 and <= 1080 ? durationSec : 0;
+        // If verified native Spotify synced lyrics are ALREADY buffered for this exact track, display them in 0ms
+        // as an instant preview — then STILL race Apple Music Word (0.4s!) in parallel so studio word-by-word
+        // karaoke wins immediately whenever available!
+        LyricsPayloadDto? instantSpotify = null;
+        if (!bypassCache)
+        {
+            var candidate = BuildBrowserLyricsFallback(trackKey, (safeDurationSec > 0 ? safeDurationSec : 200) * 1000.0);
+            if (candidate is { Found: true, Synced: true } &&
+                candidate.Source.StartsWith("Spotify", StringComparison.OrdinalIgnoreCase))
+            {
+                instantSpotify = candidate;
+                _lastLyrics = instantSpotify;
+                BroadcastAll("lyrics", instantSpotify);
+            }
+        }
 
         var lyrics = await _lyrics.GetLyricsAsync(
             trackKey,
@@ -903,8 +1230,14 @@ public sealed class TrayApplicationContext : ApplicationContext
             originalRawTitle,
             onEarlyResult: early =>
             {
-                if (mySeq == Interlocked.Read(ref _lyricsFetchSeq) && trackKey == _lastLyricsTrackKey && early.Found && (_lastLyrics is null || !_lastLyrics.Found || (!_lastLyrics.HasWordTiming && early.HasWordTiming)))
+                bool canReplace = _lastLyrics is null || !_lastLyrics.Found || (!_lastLyrics.HasWordTiming && early.HasWordTiming);
+                if (mySeq == Interlocked.Read(ref _lyricsFetchSeq) && trackKey == _lastLyricsTrackKey && early.Found && canReplace)
                 {
+                    if (instantSpotify is not null && early.HasWordTiming)
+                    {
+                        var shifted = ReconcileWithNativeBrowserSync(early, instantSpotify);
+                        if (shifted is not null) early = shifted;
+                    }
                     _lastLyrics = early;
                     BroadcastAll("lyrics", early);
                 }
@@ -925,15 +1258,29 @@ public sealed class TrayApplicationContext : ApplicationContext
             _lastLyrics = lyrics;
             BroadcastAll("lyrics", lyrics);
 
-            // Upgrade line-only OR plain-only tracks to millisecond word-by-word timing via local ONNX Forced Alignment
-            // ONLY when AI is enabled AND we don't already have exact native master-locked player lyrics!
-            bool isNativeMaster = lyrics.Source.Contains("родные", StringComparison.OrdinalIgnoreCase);
-            bool needsAiAlign = lyrics.Found && !lyrics.HasWordTiming && !isNativeMaster &&
+            // Upgrade line-only (including Spotify/Yandex native LRC) OR plain-only tracks to studio word-by-word timing
+            // via Center+HPSS Vocal-Isolated ONNX Forced Alignment on GPU!
+            bool needsAiAlign = lyrics.Found && !lyrics.HasWordTiming &&
                                 (lyrics.Lines.Count >= 3 || !string.IsNullOrWhiteSpace(lyrics.PlainLyrics));
-            if (needsAiAlign && !_fullscreenPaused && _configService.Current.AiLyricsAlign && _aligner.IsAvailable)
+            if (bypassCache)
+                _aiAlignTriggeredKey = "";
+            else if (_aiAlignTriggeredKey != trackKey)
+                _aiAlignTriggeredKey = "";
+
+            if (lyrics.Found && lyrics.HasWordTiming)
             {
+                _aiAlignTriggeredKey = trackKey;
+                BroadcastAll("aiProgress", new { trackKey, stage = "studio", progress = 1.0, deviceLabel = lyrics.Source });
+            }
+            else if (needsAiAlign && !_fullscreenPaused && _configService.Current.AiLyricsAlign && _aligner.IsAvailable)
+            {
+                _aiAlignTriggeredKey = trackKey;
                 var videoId = trackKey == _browserVideoTrackKey ? _browserVideoId : "";
                 _ = RunBackgroundAiAlignAsync(trackKey, title, artist, videoId, safeDurationSec, lyrics, ct);
+            }
+            else
+            {
+                BroadcastAll("aiProgress", new { trackKey, stage = "idle", progress = 0.0, deviceLabel = "" });
             }
         }
     }
@@ -950,54 +1297,53 @@ public sealed class TrayApplicationContext : ApplicationContext
         string? tempWav = null;
         try
         {
-            // 1.8-second skip debounce: quickly zapping through a playlist uses ZERO AI CPU & bandwidth,
-            // while real listening locks in almost 2 seconds faster!
-            await Task.Delay(1800, ct);
+            // Fast 700ms skip debounce: zapping through tracks uses ZERO AI CPU, while real listening starts immediately!
+            BroadcastAll("aiProgress", new { trackKey, stage = "debounce", progress = 0.02, deviceLabel = "Ожидание..." });
+            await Task.Delay(700, ct);
             if (ct.IsCancellationRequested || trackKey != _lastLyricsTrackKey || _fullscreenPaused)
                 return;
 
-            // For Spotify/Yandex/SMTC (no YouTube videoId), wait briefly for a clean 4-5s WASAPI audio sample
-            // so the aligner can Shazam-lock the exact ±20ms intro offset automatically!
+            // For Spotify/Yandex/SMTC (no YouTube videoId), poll until >=2.2s of live non-silent audio
+            // of the NEW track is captured (retries past Spotify buffering, Paused->Playing resets & quiet intros!).
             double clipStartPosMs = 0;
-            if (string.IsNullOrWhiteSpace(videoId))
+            if (string.IsNullOrWhiteSpace(videoId) && _lastBroadcastMedia.TrackKey == trackKey)
             {
-                for (int i = 0; i < 6; i++)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (trackKey != _lastLyricsTrackKey) return;
-                    if (_lastBroadcastMedia.Status == "Playing" && i >= 2) break;
-                    await Task.Delay(500, ct);
-                }
+                var tmpDir = Path.Combine(_configService.DataDirectory, "aligner", "tmp");
+                Directory.CreateDirectory(tmpDir);
+                var candidateWav = Path.Combine(tmpDir, $"wasapi_{Guid.NewGuid():N}.wav");
+                long waitDeadline = Environment.TickCount64 + 5200;
 
-                if (_lastBroadcastMedia.Status == "Playing" && _lastBroadcastMedia.TrackKey == trackKey)
+                while (!ct.IsCancellationRequested && trackKey == _lastLyricsTrackKey)
                 {
-                    var tmpDir = Path.Combine(_configService.DataDirectory, "aligner", "tmp");
-                    Directory.CreateDirectory(tmpDir);
-                    var candidateWav = Path.Combine(tmpDir, $"wasapi_{Guid.NewGuid():N}.wav");
-                    if (_audio.TryWriteRecentWav(candidateWav, 5.0, out long clipEndUnixMs, out double actualSec))
+                    var snap = _lastBroadcastMedia;
+                    long sinceTrack = Environment.TickCount64 - Interlocked.Read(ref _trackStartedMonoMs);
+                    long sinceClear = _audio.MsSinceFingerprintCleared;
+                    if (snap.Status == "Playing" && snap.TrackKey == trackKey &&
+                        sinceTrack >= 2150 && sinceClear >= 2050 &&
+                        _audio.FingerprintBufferedSeconds >= 2.1)
                     {
-                        tempWav = candidateWav;
-                        double rate = _lastBroadcastMedia.PlaybackRate is >= 0.25 and <= 3.0 ? _lastBroadcastMedia.PlaybackRate : 1.0;
-                        double posAtClipEnd = _lastBroadcastMedia.PositionMs +
-                            Math.Max(0, clipEndUnixMs - _lastBroadcastMedia.LastUpdatedUnixMs) * rate;
-                        clipStartPosMs = Math.Max(0, posAtClipEnd - actualSec * 1000.0 * rate);
+                        if (_audio.TryWriteRecentWav(candidateWav, 4.0, out long clipEndUnixMs, out double actualSec))
+                        {
+                            tempWav = candidateWav;
+                            double rate = snap.PlaybackRate is >= 0.25 and <= 3.0 ? snap.PlaybackRate : 1.0;
+                            // Allow small negative clock deltas (don't clamp at 0, which biased AI lyrics late!)
+                            double dtMs = Math.Clamp(clipEndUnixMs - snap.LastUpdatedUnixMs, -2000, 15000);
+                            double posAtClipEnd = snap.PositionMs + dtMs * rate;
+                            clipStartPosMs = Math.Max(0, posAtClipEnd - actualSec * 1000.0 * rate);
+                            break;
+                        }
+                        try { File.Delete(candidateWav); } catch { }
                     }
+
+                    long rem = waitDeadline - Environment.TickCount64;
+                    if (rem <= 0) break;
+                    await Task.Delay((int)Math.Min(360, rem), ct);
                 }
             }
 
             if (ct.IsCancellationRequested || trackKey != _lastLyricsTrackKey) return;
 
-            double currentPosMs = 0;
-            if (_lastBroadcastMedia.TrackKey == trackKey)
-            {
-                double rate = _lastBroadcastMedia.PlaybackRate is >= 0.25 and <= 3.0 ? _lastBroadcastMedia.PlaybackRate : 1.0;
-                double elapsedSincePoll = _lastBroadcastMedia.Status == "Playing"
-                    ? Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - _lastBroadcastMedia.LastUpdatedUnixMs) * rate
-                    : 0;
-                currentPosMs = Math.Max(0, _lastBroadcastMedia.PositionMs + elapsedSincePoll);
-            }
-
-            BroadcastAll("lyricsAligning", new { trackKey, aligning = true });
+            double currentPosMs = EstimateLivePositionMs(trackKey);
             var aligned = await _aligner.AlignAsync(
                 trackKey,
                 title,
@@ -1013,17 +1359,26 @@ public sealed class TrayApplicationContext : ApplicationContext
                 {
                     if (!ct.IsCancellationRequested && trackKey == _lastLyricsTrackKey)
                     {
-                        LyricsService.EnsureCleanTailFinish(partial.Lines);
-                        _lastLyrics = partial;
-                        BroadcastAll("lyrics", partial);
+                        // Seamless ahead-of-playhead merge: never snap the currently singing line mid-phrase!
+                        var merged = MergePartialAheadOfPlayhead(_lastLyrics, partial, EstimateLivePositionMs(trackKey));
+                        LyricsService.EnsureCleanTailFinish(merged.Lines);
+                        // Keep HasWordTiming = false while partial so late-arriving native Spotify sync can still reconcile
+                        merged.HasWordTiming = false;
+                        lock (_mediaLock) { _lastLyrics = merged; }
+                        BroadcastAll("lyrics", merged);
                     }
+                },
+                onProgress: prog =>
+                {
+                    if (!ct.IsCancellationRequested && trackKey == _lastLyricsTrackKey)
+                        BroadcastAll("aiProgress", prog);
                 },
                 ct);
 
             if (aligned is not null && !ct.IsCancellationRequested && trackKey == _lastLyricsTrackKey)
             {
                 LyricsService.EnsureCleanTailFinish(aligned.Lines);
-                _lastLyrics = aligned;
+                lock (_mediaLock) { _lastLyrics = aligned; }
                 BroadcastAll("lyrics", aligned);
             }
         }
@@ -1034,13 +1389,47 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
         finally
         {
-            if (trackKey == _lastLyricsTrackKey)
-                BroadcastAll("lyricsAligning", new { trackKey, aligning = false });
             if (!string.IsNullOrEmpty(tempWav))
             {
                 try { File.Delete(tempWav); } catch { }
             }
         }
+    }
+
+    private double EstimateLivePositionMs(string trackKey)
+    {
+        var snap = _lastBroadcastMedia;
+        if (snap.TrackKey != trackKey) return 0;
+        double rate = snap.PlaybackRate is >= 0.25 and <= 3.0 ? snap.PlaybackRate : 1.0;
+        double elapsedSincePoll = snap.Status == "Playing"
+            ? Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - snap.LastUpdatedUnixMs) * rate
+            : 0;
+        return Math.Max(0, snap.PositionMs + elapsedSincePoll);
+    }
+
+    private static LyricsPayloadDto MergePartialAheadOfPlayhead(LyricsPayloadDto? prev, LyricsPayloadDto partial, double playheadMs)
+    {
+        if (prev is null || prev.Lines.Count != partial.Lines.Count || prev.TrackKey != partial.TrackKey)
+            return partial;
+
+        var mergedLines = new List<LyricsLineDto>(partial.Lines.Count);
+        for (int i = 0; i < partial.Lines.Count; i++)
+        {
+            var oldL = prev.Lines[i];
+            var newL = partial.Lines[i];
+            bool currentlySinging = playheadMs >= oldL.TimeMs - 150 && playheadMs <= oldL.EndMs + 250;
+            mergedLines.Add(currentlySinging ? oldL : newL);
+        }
+        return new LyricsPayloadDto
+        {
+            TrackKey = partial.TrackKey,
+            Found = partial.Found,
+            Synced = partial.Synced,
+            HasWordTiming = partial.HasWordTiming,
+            Source = partial.Source,
+            Lines = mergedLines,
+            PlainLyrics = partial.PlainLyrics
+        };
     }
 
     private void HandleCommand(DesktopSurfaceForm? surfaceSender, ClientCommand cmd)
@@ -1076,12 +1465,13 @@ public sealed class TrayApplicationContext : ApplicationContext
                         a,
                         _lastBroadcastMedia.Album,
                         _lastBroadcastMedia.DurationMs / 1000.0,
-                        bypassCache: true);
+                        bypassCache: true,
+                        originalRawTitle: string.IsNullOrWhiteSpace(customQ) ? _lastBroadcastMedia.RawTitle : customQ);
                 }
                 break;
 
             case "updateConfig":
-                HandleUpdateConfig(cmd.Payload);
+                HandleUpdateConfig(surfaceSender, cmd.Payload);
                 break;
 
             case "mediaControl":
@@ -1093,7 +1483,8 @@ public sealed class TrayApplicationContext : ApplicationContext
                 {
                     var sid = sidProp.GetString() ?? "auto";
                     _configService.Current.SelectedSessionId = sid;
-                    _configService.Save();
+                    _configService.SaveDebounced();
+                    lock (_mediaLock) { _browserPlayingUntilMonoMs = 0; }
                     _smtc.SetPreferredSession(sid);
                     BroadcastAll("config", _configService.Current);
                 }
@@ -1168,14 +1559,6 @@ public sealed class TrayApplicationContext : ApplicationContext
                 RunOnUi(OpenBrowserExtensionFolder);
                 break;
 
-            case "refreshWeather":
-                _ = RefreshWeatherAsync();
-                break;
-
-            case "openSpotlight":
-                RunOnUi(OpenSpotlightFromHotkey);
-                break;
-
             case "setWallpaperPaused":
                 if (cmd.Payload.TryGetProperty("paused", out var wpProp))
                     SetManualWallpaperPaused(wpProp.GetBoolean());
@@ -1187,23 +1570,31 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    private void HandleUpdateConfig(JsonElement payload)
+    private void HandleUpdateConfig(DesktopSurfaceForm? sender, JsonElement payload)
     {
         try
         {
             var updated = JsonSerializer.Deserialize<AppConfig>(payload.GetRawText(), JsonOpts);
             if (updated is null) return;
 
-            bool monitorChanged = updated.MonitorMode != _configService.Current.MonitorMode ||
-                                  updated.SelectedMonitorId != _configService.Current.SelectedMonitorId;
-            bool desktopModeChanged = updated.DesktopMode != _configService.Current.DesktopMode;
-            bool autoHideTaskbarChanged = updated.AutoHideTaskbar != _configService.Current.AutoHideTaskbar;
-            bool weatherCityChanged = updated.WeatherCity != _configService.Current.WeatherCity;
-            bool aiAlignTurnedOff = _configService.Current.AiLyricsAlign && !updated.AiLyricsAlign;
-            bool aiDeviceChanged = !string.Equals(updated.AiLyricsDevice, _configService.Current.AiLyricsDevice, StringComparison.OrdinalIgnoreCase);
+            var prev = _configService.Current;
+            bool monitorChanged = updated.MonitorMode != prev.MonitorMode ||
+                                  updated.SelectedMonitorId != prev.SelectedMonitorId;
+            bool desktopModeChanged = updated.DesktopMode != prev.DesktopMode;
+            bool autoHideTaskbarChanged = updated.AutoHideTaskbar != prev.AutoHideTaskbar;
+            bool languageChanged = !string.Equals(updated.Language, prev.Language, StringComparison.OrdinalIgnoreCase);
+            bool weatherCityChanged = updated.WeatherCity != prev.WeatherCity || (!prev.ShowWeather && updated.ShowWeather) || (languageChanged && updated.ShowWeather);
+            bool aiAlignTurnedOff = prev.AiLyricsAlign && !updated.AiLyricsAlign;
+            bool aiDeviceChanged = !string.Equals(updated.AiLyricsDevice, prev.AiLyricsDevice, StringComparison.OrdinalIgnoreCase);
+            bool menuChanged = monitorChanged || desktopModeChanged || autoHideTaskbarChanged || languageChanged ||
+                               updated.ActivePresetId != prev.ActivePresetId;
 
-            _configService.Save(updated);
+            // Debounced async disk save prevents 60-120 Hz sync File.WriteAllText freezes during slider/widget drags!
+            _configService.SaveDebounced(updated, delayMs: 320);
             _sysMon.SetAutoPauseEnabled(updated.AutoPauseFullscreen);
+            _sysMon.SetStatsEnabled(updated.ShowSystemStats);
+            _audio.SetEcoMode(updated.EcoFpsMode);
+            _audio.SetFingerprintEnabled(updated.AiLyricsAlign && _aligner.IsAvailable);
 
             if (aiAlignTurnedOff || aiDeviceChanged)
             {
@@ -1222,11 +1613,21 @@ public sealed class TrayApplicationContext : ApplicationContext
             if (autoHideTaskbarChanged)
                 RunOnUi(() => _taskbarAutoHide.SetEnabled(updated.AutoHideTaskbar));
 
-            if (weatherCityChanged)
+            if (weatherCityChanged && updated.ShowWeather)
                 _ = RefreshWeatherAsync();
 
-            RunOnUi(RebuildTrayMenu);
-            BroadcastAll("config", updated);
+            if (menuChanged)
+                RunOnUi(() =>
+                {
+                    _trayIcon.Text = Tr("Plastinka — ЛКМ: настройки, ПКМ: меню", "Plastinka — Left-click: settings, Right-click: menu");
+                    RebuildTrayMenu();
+                });
+
+            if (languageChanged)
+                BroadcastAll("monitors", BuildMonitorList());
+
+            // Echo config to other windows/monitors (skip originating sender to avoid feedback render loops during slider drag)
+            BroadcastAll("config", updated, excludeSurface: sender, excludeSettings: sender is null);
         }
         catch { }
     }
@@ -1250,21 +1651,104 @@ public sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
-        if (action is "next" or "prev")
+        long ctrlSeq = Interlocked.Increment(ref _mediaControlSeq);
+        long ctrlNowMono = Environment.TickCount64;
+        bool routeToBrowser;
+        string beforeStatus;
+        string beforeTrackKey;
+        double beforePosMs;
+        string targetSite;
+        int targetTabId;
+        long lastPingMono;
+        MediaStateDto? optimisticSeekMedia = null;
+
+        lock (_mediaLock)
         {
-            // Prevent background SMTC tabs from hijacking the session during the 1.8s Next/Prev buffering pause!
-            _skipGraceUntilMonoMs = Environment.TickCount64 + 1800;
-            _browserSyncedLines = null;
-            _browserPageLyrics = "";
-            _browserSyncedSource = "";
+            beforeStatus = _lastBroadcastMedia.Status;
+            beforeTrackKey = _lastBroadcastMedia.TrackKey;
+            beforePosMs = _lastBroadcastMedia.PositionMs;
+            targetSite = _lastBrowserSite;
+            targetTabId = _lastBrowserTabId;
+            lastPingMono = _lastBrowserPingMonoMs;
+            routeToBrowser = _lastBroadcastMedia.Source == "browser" && ctrlNowMono < _browserConnectedUntilMonoMs;
+
+            if (routeToBrowser && action is "next" or "prev")
+            {
+                // Scope skip grace strictly to browser commands so SMTC skips don't let paused tabs overwrite lyrics
+                _skipGraceUntilMonoMs = ctrlNowMono + 1800;
+                _browserSyncedLines = null;
+                _browserPageLyrics = "";
+                _browserSyncedSource = "";
+            }
+
+            if (routeToBrowser && action == "seek" && seekMs.HasValue)
+            {
+                long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                double clamped = Math.Max(0, seekMs.Value);
+                if (_lastBroadcastMedia.DurationMs > 0)
+                    clamped = Math.Min(_lastBroadcastMedia.DurationMs, clamped);
+                _browserSeekTargetPosMs = clamped;
+                _browserSeekStartedMonoMs = ctrlNowMono;
+                _browserSeekGraceUntilMonoMs = ctrlNowMono + 1000;
+                _browserLastEmitPosMs = clamped;
+                _browserLastEmitMonoMs = ctrlNowMono;
+                _lastBroadcastMedia.PositionMs = clamped;
+                _lastBroadcastMedia.LastUpdatedUnixMs = nowUnix;
+                optimisticSeekMedia = _lastBroadcastMedia;
+            }
         }
 
-        // Route controls to whichever source is currently shown on the wallpaper (browser tab or active SMTC player)!
-        if (_lastBroadcastMedia.Source == "browser" && Environment.TickCount64 < _browserConnectedUntilMonoMs)
+        if (optimisticSeekMedia is not null)
+            BroadcastAll("media", optimisticSeekMedia);
+
+        if (routeToBrowser)
         {
-            _proxy.EnqueueBrowserCommand(action, seekMs);
-            if (action is "next" or "prev")
-                _ = Task.Delay(450).ContinueWith(_ => { try { _smtc.TriggerRefresh(); } catch { } });
+            bool tabPollingRecently = (ctrlNowMono - lastPingMono) < 1600;
+            if (tabPollingRecently || action is "shuffle" or "repeat" or "seek")
+            {
+                long cmdId = _proxy.EnqueueBrowserCommand(action, seekMs, targetSite, targetTabId);
+
+                if (action is "toggle" or "play" or "pause" or "stop" or "next" or "prev")
+                {
+                    // Extension polls at 240ms (playing) / 550ms (paused) — wait generously AND NEVER fire SMTC
+                    // if the extension ALREADY dequeued cmdId (prevents double-skip and pause->unpause loops!).
+                    int waitMs = beforeStatus == "Playing" ? 720 : 1200;
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(waitMs);
+                        if (Interlocked.Read(ref _mediaControlSeq) != ctrlSeq)
+                            return;
+                        if (_proxy.WasCommandDequeued(cmdId))
+                            return;
+
+                        // Command was never picked up (tab frozen/closed/throttled) -> cancel it and fall back to SMTC once!
+                        bool stillQueued = _proxy.CancelPendingCommand(cmdId);
+                        if (!stillQueued) return;
+
+                        MediaStateDto cur;
+                        lock (_mediaLock) { cur = _lastBroadcastMedia; }
+                        bool alreadySatisfied = action switch
+                        {
+                            "play" => cur.Status == "Playing",
+                            "pause" or "stop" => cur.Status != "Playing",
+                            "toggle" => cur.Status != beforeStatus,
+                            "next" => !string.Equals(cur.TrackKey, beforeTrackKey, StringComparison.Ordinal),
+                            "prev" => !string.Equals(cur.TrackKey, beforeTrackKey, StringComparison.Ordinal) ||
+                                      (beforePosMs > 3000 && cur.PositionMs < beforePosMs - 2000),
+                            _ => true
+                        };
+                        if (!alreadySatisfied)
+                        {
+                            await _smtc.SendControlAsync(action, seekMs);
+                        }
+                    });
+                }
+            }
+            else
+            {
+                _proxy.ClearPendingBrowserCommands();
+                _ = _smtc.SendControlAsync(action, seekMs);
+            }
             return;
         }
 
@@ -1340,9 +1824,9 @@ public sealed class TrayApplicationContext : ApplicationContext
                     media.Artist,
                     "",
                     media.DurationMs / 1000.0,
-                    "Встроенный плеер");
+                    "Built-in player");
                 BroadcastAll("config", _configService.Current);
-                _ = FetchAndBroadcastLyricsAsync(media.TrackKey, media.Title, media.Artist, media.Album, media.DurationMs / 1000.0);
+                _ = FetchAndBroadcastLyricsAsync(media.TrackKey, media.Title, media.Artist, media.Album, media.DurationMs / 1000.0, originalRawTitle: media.RawTitle);
             }
         }
         catch { }
@@ -1400,8 +1884,10 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         using var dlg = new OpenFileDialog
         {
-            Title = "Выберите обои (Изображение или Видео)",
-            Filter = "Медиа обои|*.mp4;*.webm;*.jpg;*.jpeg;*.png;*.webp;*.gif|Все файлы|*.*"
+            Title = Tr("Выбери обои (изображение или видео)", "Choose background (image or video)"),
+            Filter = Tr(
+                "Медиа обои|*.mp4;*.webm;*.jpg;*.jpeg;*.png;*.webp;*.gif|Все файлы|*.*",
+                "Media wallpapers|*.mp4;*.webm;*.jpg;*.jpeg;*.png;*.webp;*.gif|All files|*.*")
         };
 
         if (dlg.ShowDialog() == DialogResult.OK && File.Exists(dlg.FileName))
@@ -1442,8 +1928,10 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         using var dlg = new OpenFileDialog
         {
-            Title = "Добавить локальный трек",
-            Filter = "Аудиофайлы|*.mp3;*.flac;*.wav;*.m4a;*.ogg|Все файлы|*.*",
+            Title = Tr("Добавить локальный трек", "Add local track"),
+            Filter = Tr(
+                "Аудиофайлы|*.mp3;*.flac;*.wav;*.m4a;*.ogg|Все файлы|*.*",
+                "Audio files|*.mp3;*.flac;*.wav;*.m4a;*.ogg|All files|*.*"),
             Multiselect = true
         };
 
@@ -1458,7 +1946,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                 {
                     Id = "local-" + Guid.NewGuid().ToString("N")[..8],
                     Title = string.IsNullOrWhiteSpace(title) ? name : title,
-                    Artist = string.IsNullOrWhiteSpace(artist) ? "Локальный файл" : artist,
+                    Artist = string.IsNullOrWhiteSpace(artist) ? Tr("Локальный файл", "Local file") : artist,
                     Url = file,
                     Query = name,
                     Source = "local"
@@ -1471,7 +1959,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private async Task RefreshWeatherAsync()
     {
-        var w = await _launcher.FetchWeatherAsync(_configService.Current.WeatherCity);
+        var w = await _launcher.FetchWeatherAsync(_configService.Current.WeatherCity, _configService.Current.Language);
         if (w is not null)
         {
             _lastWeather = w;
@@ -1499,6 +1987,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
             // Instant in-place surface mode switch (~15ms, ZERO WebView2 destruction or wallpaper reload!)
             ApplyAllSurfaceModes();
+            ApplyPerMonitorPauseStatesOnUi();
 
             BroadcastAll("editMode", new { enabled = _editMode });
             RebuildTrayMenu();
@@ -1519,79 +2008,288 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private void CyclePreset()
     {
-        string[] order = ["vinyl-studio", "kinetic-stage", "neon-pulse", "karaoke-deck"];
+        string[] order =
+        [
+            "crimson-lycoris",
+            "zen-lotus",
+            "kinetic-stage",
+            "vinyl-studio",
+            "karaoke-deck",
+            "lofi-night",
+            "code-ide",
+            "neon-pulse"
+        ];
         int idx = Array.IndexOf(order, _configService.Current.ActivePresetId);
         ApplyQuickPreset(order[(idx + 1) % order.Length]);
     }
 
     private void ApplyQuickPreset(string presetId)
     {
-        _configService.Current.ActivePresetId = presetId;
+        var cfg = _configService.Current;
+        cfg.ActivePresetId = presetId;
+        cfg.AccentMode = "cover";
+        cfg.VinylCenterColorMode = "cover";
+        cfg.VinylShowCover = true;
+        cfg.EdgeGlowEnabled = true;
+        cfg.ShowTrackDock = false;
+        cfg.ShowClock = true;
+        cfg.ShowWeather = false;
+        cfg.ShowVuMeter = false;
+        cfg.ShowSystemStats = false;
+        cfg.LyricsFullScreen = false;
+        cfg.LyricsWordMode = "smooth";
+        cfg.LyricsSize = 1.0;
+        cfg.WidgetPositions = new();
+        cfg.WidgetSettings = new();
+
         switch (presetId)
         {
-            case "kinetic-stage":
-                _configService.Current.BackgroundStyle = "carbon";
-                _configService.Current.LyricsStyle = "kinetic";
-                _configService.Current.VisualizerStyle = "vinyl";
-                _configService.Current.EdgeGlowEnabled = true;
-                _configService.Current.EdgeGlowStyle = "horizon";
-                _configService.Current.ShowFloatingPlayer = false;
-                _configService.Current.ShowTrackDock = true;
+            case "crimson-lycoris":
+                cfg.AccentColor = "#e11d48";
+                cfg.BackgroundStyle = "obsidian";
+                cfg.LyricsStyle = "cursor";
+                cfg.LyricsFullScreen = true;
+                cfg.VisualizerStyle = "lycoris";
+                cfg.PlayerStyle = "compact";
+                cfg.ClockStyle = "minimal";
+                cfg.EdgeGlowStyle = "snake";
+                cfg.EdgeGlowIntensity = 0.94;
+                cfg.EdgeGlowThickness = 0.9;
+                cfg.BgEffect = "dust";
+                cfg.BgPattern = "vignette";
+                cfg.BgDim = 0.52;
+                cfg.BgBlur = 0.55;
+                cfg.ShowFloatingPlayer = true;
+                cfg.ShowAmbientDust = true;
                 break;
-            case "neon-pulse":
-                _configService.Current.BackgroundStyle = "obsidian";
-                _configService.Current.LyricsStyle = "editorial";
-                _configService.Current.VisualizerStyle = "bars";
-                _configService.Current.EdgeGlowEnabled = true;
-                _configService.Current.EdgeGlowStyle = "corners";
-                _configService.Current.ShowFloatingPlayer = true;
-                _configService.Current.ShowTrackDock = false;
+            case "zen-lotus":
+                cfg.AccentColor = "#7c3aed";
+                cfg.BackgroundStyle = "aura";
+                cfg.LyricsStyle = "poster";
+                cfg.VisualizerStyle = "lily";
+                cfg.PlayerStyle = "compact";
+                cfg.ClockStyle = "minimal";
+                cfg.EdgeGlowStyle = "aurora";
+                cfg.EdgeGlowIntensity = 0.88;
+                cfg.EdgeGlowThickness = 1.05;
+                cfg.BgEffect = "orbs";
+                cfg.BgPattern = "noise";
+                cfg.BgDim = 0.56;
+                cfg.BgBlur = 0.72;
+                cfg.ShowFloatingPlayer = true;
+                cfg.ShowAmbientDust = false;
+                break;
+            case "kinetic-stage":
+                cfg.AccentColor = "#06b6d4";
+                cfg.BackgroundStyle = "obsidian";
+                cfg.LyricsStyle = "depth";
+                cfg.LyricsFullScreen = true;
+                cfg.LyricsWordMode = "word";
+                cfg.VisualizerStyle = "radial";
+                cfg.PlayerStyle = "bar";
+                cfg.ClockStyle = "minimal";
+                cfg.EdgeGlowStyle = "snake";
+                cfg.EdgeGlowIntensity = 1.08;
+                cfg.EdgeGlowThickness = 0.95;
+                cfg.BgEffect = "stars";
+                cfg.BgPattern = "vignette";
+                cfg.BgDim = 0.54;
+                cfg.BgBlur = 0.5;
+                cfg.ShowFloatingPlayer = true;
+                cfg.ShowAmbientDust = false;
                 break;
             case "karaoke-deck":
-                _configService.Current.BackgroundStyle = "aura";
-                _configService.Current.LyricsStyle = "karaoke";
-                _configService.Current.VisualizerStyle = "vinyl";
-                _configService.Current.EdgeGlowEnabled = true;
-                _configService.Current.EdgeGlowStyle = "ambilight";
-                _configService.Current.ShowFloatingPlayer = true;
-                _configService.Current.ShowTrackDock = false;
+                cfg.AccentColor = "#a855f7";
+                cfg.BackgroundStyle = "aura";
+                cfg.LyricsStyle = "karaoke";
+                cfg.LyricsSize = 1.02;
+                cfg.VisualizerStyle = "cd";
+                cfg.PlayerStyle = "full";
+                cfg.ClockStyle = "minimal";
+                cfg.EdgeGlowStyle = "aurora";
+                cfg.EdgeGlowIntensity = 0.92;
+                cfg.EdgeGlowThickness = 0.95;
+                cfg.BgEffect = "stars";
+                cfg.BgPattern = "vignette";
+                cfg.BgDim = 0.58;
+                cfg.BgBlur = 0.78;
+                cfg.ShowFloatingPlayer = true;
+                cfg.ShowAmbientDust = false;
+                break;
+            case "lofi-night":
+                cfg.AccentColor = "#38bdf8";
+                cfg.BackgroundStyle = "carbon";
+                cfg.LyricsStyle = "chat";
+                cfg.LyricsSize = 0.98;
+                cfg.VisualizerStyle = "cassette";
+                cfg.PlayerStyle = "bar";
+                cfg.ClockStyle = "minimal";
+                cfg.EdgeGlowStyle = "corners";
+                cfg.EdgeGlowIntensity = 0.86;
+                cfg.EdgeGlowThickness = 0.95;
+                cfg.BgEffect = "rain";
+                cfg.BgPattern = "noise";
+                cfg.BgDim = 0.52;
+                cfg.BgBlur = 0.62;
+                cfg.ShowFloatingPlayer = true;
+                cfg.ShowAmbientDust = false;
+                break;
+            case "code-ide":
+                cfg.AccentColor = "#22c55e";
+                cfg.BackgroundStyle = "obsidian";
+                cfg.LyricsStyle = "code";
+                cfg.LyricsSize = 0.96;
+                cfg.VisualizerStyle = "orb";
+                cfg.PlayerStyle = "compact";
+                cfg.ClockStyle = "minimal";
+                cfg.EdgeGlowStyle = "contour";
+                cfg.EdgeGlowIntensity = 0.88;
+                cfg.EdgeGlowThickness = 0.88;
+                cfg.BgEffect = "waves";
+                cfg.BgPattern = "grid";
+                cfg.BgDim = 0.5;
+                cfg.BgBlur = 0.5;
+                cfg.ShowFloatingPlayer = true;
+                cfg.ShowAmbientDust = false;
+                break;
+            case "neon-pulse":
+                cfg.AccentColor = "#f43f5e";
+                cfg.BackgroundStyle = "obsidian";
+                cfg.LyricsStyle = "kinetic";
+                cfg.LyricsWordMode = "word";
+                cfg.LyricsSize = 1.06;
+                cfg.VisualizerStyle = "bars";
+                cfg.PlayerStyle = "bar";
+                cfg.ClockStyle = "large";
+                cfg.EdgeGlowStyle = "ripple";
+                cfg.EdgeGlowIntensity = 1.02;
+                cfg.EdgeGlowThickness = 0.95;
+                cfg.BgEffect = "none";
+                cfg.BgPattern = "none";
+                cfg.BgDim = 0.45;
+                cfg.BgBlur = 0.45;
+                cfg.ShowFloatingPlayer = false;
+                cfg.ShowAmbientDust = false;
                 break;
             default: // "vinyl-studio"
-                _configService.Current.BackgroundStyle = "carbon";
-                _configService.Current.LyricsStyle = "editorial";
-                _configService.Current.VisualizerStyle = "vinyl";
-                _configService.Current.EdgeGlowEnabled = true;
-                _configService.Current.EdgeGlowStyle = "ambilight";
-                _configService.Current.ShowFloatingPlayer = true;
-                _configService.Current.ShowTrackDock = true;
+                cfg.ActivePresetId = "vinyl-studio";
+                cfg.AccentColor = "#f97316";
+                cfg.BackgroundStyle = "carbon";
+                cfg.LyricsStyle = "editorial";
+                cfg.VisualizerStyle = "vinyl";
+                cfg.PlayerStyle = "compact";
+                cfg.ClockStyle = "large";
+                cfg.EdgeGlowStyle = "ambilight";
+                cfg.EdgeGlowIntensity = 0.95;
+                cfg.EdgeGlowThickness = 1.1;
+                cfg.BgEffect = "dust";
+                cfg.BgPattern = "dots";
+                cfg.BgDim = 0.42;
+                cfg.BgBlur = 0.55;
+                cfg.ShowFloatingPlayer = true;
+                cfg.ShowAmbientDust = true;
                 break;
         }
         _configService.Save();
-        BroadcastAll("applyPreset", new { presetId, config = _configService.Current });
+        BroadcastAll("applyPreset", new { presetId = cfg.ActivePresetId, config = cfg });
         RunOnUi(RebuildTrayMenu);
     }
 
     private void ApplyAllSurfaceModes()
     {
         var mode = _editMode ? "edit" : _configService.Current.DesktopMode;
-        _mouseHook.Enabled = mode == "wallpaper";
-        foreach (var s in _surfaces.ToArray())
+        UpdateMouseHookEnabled();
+        for (int i = 0; i < _surfaces.Count; i++)
         {
-            s.ApplySurfaceMode(mode);
+            _surfaces[i].ApplySurfaceMode(mode);
         }
     }
 
-    private void UpdateAudioPauseState() => _audio.SetPaused(_manualPaused || _fullscreenPaused);
+    private void UpdateMouseHookEnabled()
+    {
+        var mode = _editMode ? "edit" : _configService.Current.DesktopMode;
+        _mouseHook.Enabled = mode == "wallpaper" && !_manualPaused && !_fullscreenPaused;
+    }
+
+    private void ApplyPerMonitorPauseStatesOnUi()
+    {
+        int occludedActiveCount = 0;
+        for (int i = 0; i < _surfaces.Count; i++)
+        {
+            var s = _surfaces[i];
+            bool monOccluded = !_editMode && _occludedMonitors.Contains(s.MonitorId);
+            if (monOccluded) occludedActiveCount++;
+            bool monPaused = _manualPaused || monOccluded;
+            string reason = _manualPaused ? "manual" : (monOccluded ? "fullscreen" : "");
+
+            // Send pauseState BEFORE suspending so JS rAF loops pause cleanly
+            if (!monPaused)
+                s.SetWebViewSuspended(false);
+            s.SendEnvelope("pauseState", new { paused = monPaused, manualPaused = _manualPaused, reason });
+            if (monPaused && !_editMode)
+                s.SetWebViewSuspended(true);
+        }
+
+        bool wasFullscreenPaused = _fullscreenPaused;
+        _fullscreenPaused = _surfaces.Count > 0 && occludedActiveCount >= _surfaces.Count;
+        _audio.SetPaused(_manualPaused || _fullscreenPaused);
+        UpdateMouseHookEnabled();
+        _settingsWindow?.SendEnvelope("pauseState", new
+        {
+            paused = _manualPaused || _fullscreenPaused,
+            manualPaused = _manualPaused,
+            reason = _manualPaused ? "manual" : (_fullscreenPaused ? "fullscreen" : "")
+        });
+
+        // If user switched tracks inside a maximized Spotify/browser window (while occluded) and now reveals desktop,
+        // automatically start deferred GPU AI alignment instead of leaving the song stuck on SYL!
+        if (wasFullscreenPaused && !_fullscreenPaused && !_manualPaused &&
+            _configService.Current.AiLyricsAlign && _aligner.IsAvailable)
+        {
+            MediaStateDto snap;
+            LyricsPayloadDto? lyrSnap;
+            string curKey;
+            string curVid;
+            lock (_mediaLock)
+            {
+                snap = _lastBroadcastMedia;
+                lyrSnap = _lastLyrics;
+                curKey = _lastLyricsTrackKey;
+                curVid = curKey == _browserVideoTrackKey ? _browserVideoId : "";
+            }
+            if (snap.HasMedia && !string.IsNullOrWhiteSpace(curKey) && snap.TrackKey == curKey &&
+                _aiAlignTriggeredKey != curKey &&
+                lyrSnap is { Found: true, HasWordTiming: false } &&
+                lyrSnap.TrackKey == curKey &&
+                (lyrSnap.Lines.Count >= 3 || !string.IsNullOrWhiteSpace(lyrSnap.PlainLyrics)))
+            {
+                _aiAlignTriggeredKey = curKey;
+                var cts = ResetAiAlignCts();
+                double durSec = snap.DurationMs > 0 ? snap.DurationMs / 1000.0 : _lastLyricsFetchedDurSec;
+                _ = RunBackgroundAiAlignAsync(curKey, snap.Title, snap.Artist, curVid, durSec, lyrSnap, cts.Token);
+            }
+        }
+    }
 
     private void SetManualWallpaperPaused(bool paused)
     {
         RunOnUi(() =>
         {
             _manualPaused = paused;
-            UpdateAudioPauseState();
-            BroadcastAll("pauseState", new { paused = _manualPaused || _fullscreenPaused, manualPaused = _manualPaused, reason = _manualPaused ? "manual" : "" });
+            ApplyPerMonitorPauseStatesOnUi();
             RebuildTrayMenu();
         });
+    }
+
+    private void DrainSpectrumOnUi()
+    {
+        Interlocked.Exchange(ref _spectrumDrainScheduled, 0);
+        var pkt = Interlocked.Exchange(ref _pendingSpectrumPacket, null);
+        if (pkt is null || _manualPaused || _fullscreenPaused) return;
+        for (int i = 0; i < _surfaces.Count; i++)
+        {
+            _surfaces[i].PostRawDirectOnUi(pkt);
+        }
     }
 
     private List<MonitorInfoDto> BuildMonitorList()
@@ -1608,7 +2306,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             {
                 Id = id,
                 Index = i,
-                Name = $"Монитор {i + 1}" + (sc.Primary ? " (Основной)" : ""),
+                Name = Tr($"Монитор {i + 1}", $"Display {i + 1}") + (sc.Primary ? Tr(" (Основной)", " (Primary)") : ""),
                 IsPrimary = sc.Primary,
                 Width = sc.Bounds.Width,
                 Height = sc.Bounds.Height,
@@ -1622,46 +2320,83 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private static string GetMonitorId(Screen s) => s.DeviceName.TrimEnd('\0');
 
-    private void BroadcastToSurfaces(string type, object? payload)
+    private void BroadcastToSurfaces(string type, object? payload, bool skipSuspended = false, DesktopSurfaceForm? exclude = null)
     {
-        foreach (var s in _surfaces.ToArray())
-            s.SendEnvelope(type, payload);
+        string json;
+        try { json = DesktopSurfaceForm.SerializeEnvelope(type, payload); }
+        catch { return; }
+
+        RunOnUi(() =>
+        {
+            for (int i = 0; i < _surfaces.Count; i++)
+            {
+                var s = _surfaces[i];
+                if (ReferenceEquals(s, exclude)) continue;
+                if (skipSuspended && s.IsSuspended) continue;
+                s.PostJsonDirectOnUi(json);
+            }
+        });
     }
 
-    private void BroadcastAll(string type, object? payload)
+    private void BroadcastAll(string type, object? payload, DesktopSurfaceForm? excludeSurface = null, bool excludeSettings = false)
     {
-        BroadcastToSurfaces(type, payload);
-        _settingsWindow?.SendEnvelope(type, payload);
+        string json;
+        try { json = DesktopSurfaceForm.SerializeEnvelope(type, payload); }
+        catch { return; }
+
+        RunOnUi(() =>
+        {
+            for (int i = 0; i < _surfaces.Count; i++)
+            {
+                var s = _surfaces[i];
+                if (ReferenceEquals(s, excludeSurface)) continue;
+                s.PostJsonDirectOnUi(json);
+            }
+            if (!excludeSettings)
+                _settingsWindow?.PostJsonDirectOnUi(json);
+        });
     }
+
+    private bool IsEn => string.Equals(_configService.Current.Language, "en", StringComparison.OrdinalIgnoreCase);
+
+    private string Tr(string ru, string en) => IsEn ? en : ru;
 
     private void RebuildTrayMenu()
     {
         var menu = new ContextMenuStrip();
 
-        var settingsItem = new ToolStripMenuItem("Настройки (Ctrl+Shift+A)");
-        settingsItem.Font = new Font(settingsItem.Font, FontStyle.Bold);
+        var settingsItem = new ToolStripMenuItem(Tr("Настройки (Ctrl+Shift+A)", "Settings (Ctrl+Shift+A)"));
+        _trayBoldFont ??= new Font(settingsItem.Font, FontStyle.Bold);
+        settingsItem.Font = _trayBoldFont;
         settingsItem.Click += (_, _) => ShowSettingsWindow();
         menu.Items.Add(settingsItem);
 
-        var editItem = new ToolStripMenuItem(_editMode ? "Сохранить расположение" : "Настроить расположение виджетов");
+        var editItem = new ToolStripMenuItem(
+            _editMode
+                ? Tr("Сохранить расположение", "Save layout")
+                : Tr("Настроить расположение виджетов", "Arrange widgets"));
         editItem.Click += (_, _) => SetEditMode(!_editMode);
         menu.Items.Add(editItem);
 
-        var searchItem = new ToolStripMenuItem("Поиск трека (Ctrl+Shift+Space)");
+        var searchItem = new ToolStripMenuItem(Tr("Поиск трека (Ctrl+Shift+Space)", "Search track (Ctrl+Shift+Space)"));
         searchItem.Click += (_, _) => OpenSpotlightFromHotkey();
         menu.Items.Add(searchItem);
 
         menu.Items.Add(new ToolStripSeparator());
 
-        var presetsMenu = new ToolStripMenuItem("Оформление");
-        AddPresetMenuItem(presetsMenu, "Классика", "vinyl-studio");
-        AddPresetMenuItem(presetsMenu, "Крупный текст", "kinetic-stage");
-        AddPresetMenuItem(presetsMenu, "Минимал", "neon-pulse");
-        AddPresetMenuItem(presetsMenu, "Караоке", "karaoke-deck");
+        var presetsMenu = new ToolStripMenuItem(Tr("Темы оформления", "Themes"));
+        AddPresetMenuItem(presetsMenu, Tr("Ликорис 3D", "Spider Lily"), "crimson-lycoris");
+        AddPresetMenuItem(presetsMenu, Tr("Лотос Дзен", "Zen Lotus"), "zen-lotus");
+        AddPresetMenuItem(presetsMenu, Tr("Монтаж 360°", "Pivot 360°"), "kinetic-stage");
+        AddPresetMenuItem(presetsMenu, Tr("Тёплый винил", "Warm Vinyl"), "vinyl-studio");
+        AddPresetMenuItem(presetsMenu, Tr("Голограмма", "Holo Deck"), "karaoke-deck");
+        AddPresetMenuItem(presetsMenu, Tr("Ночной дождь", "Rainy Tape"), "lofi-night");
+        AddPresetMenuItem(presetsMenu, Tr("Ночной код", "Midnight IDE"), "code-ide");
+        AddPresetMenuItem(presetsMenu, Tr("Чистый бит", "Pure Pulse"), "neon-pulse");
         menu.Items.Add(presetsMenu);
 
-        var monitorsMenu = new ToolStripMenuItem("Мониторы");
-        var allMonItem = new ToolStripMenuItem("На всех мониторах") { Checked = _configService.Current.MonitorMode == "all" };
+        var monitorsMenu = new ToolStripMenuItem(Tr("Мониторы", "Displays"));
+        var allMonItem = new ToolStripMenuItem(Tr("На всех мониторах", "All monitors")) { Checked = _configService.Current.MonitorMode == "all" };
         allMonItem.Click += (_, _) =>
         {
             _configService.Current.MonitorMode = "all";
@@ -1672,7 +2407,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         };
         monitorsMenu.DropDownItems.Add(allMonItem);
 
-        var primaryMonItem = new ToolStripMenuItem("Основной монитор") { Checked = _configService.Current.MonitorMode == "primary" };
+        var primaryMonItem = new ToolStripMenuItem(Tr("Основной монитор", "Primary monitor only")) { Checked = _configService.Current.MonitorMode == "primary" };
         primaryMonItem.Click += (_, _) =>
         {
             _configService.Current.MonitorMode = "primary";
@@ -1689,7 +2424,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             var sc = screens[i];
             var id = GetMonitorId(sc);
-            var label = $"Монитор {i + 1}: {sc.Bounds.Width}x{sc.Bounds.Height}" + (sc.Primary ? " (Основной)" : "");
+            var label = Tr($"Монитор {i + 1}: {sc.Bounds.Width}x{sc.Bounds.Height}", $"Display {i + 1}: {sc.Bounds.Width}x{sc.Bounds.Height}") +
+                        (sc.Primary ? Tr(" (Основной)", " (Primary)") : "");
             var item = new ToolStripMenuItem(label)
             {
                 Checked = _configService.Current.MonitorMode == "single" &&
@@ -1708,8 +2444,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
         menu.Items.Add(monitorsMenu);
 
-        var layerMenu = new ToolStripMenuItem("Режим отображения");
-        var wallItem = new ToolStripMenuItem("Живые обои (за иконками)") { Checked = _configService.Current.DesktopMode == "wallpaper" };
+        var layerMenu = new ToolStripMenuItem(Tr("Режим отображения", "Desktop layer mode"));
+        var wallItem = new ToolStripMenuItem(Tr("Живые обои (за иконками)", "Live wallpaper (behind icons)")) { Checked = _configService.Current.DesktopMode == "wallpaper" };
         wallItem.Click += (_, _) =>
         {
             _configService.Current.DesktopMode = "wallpaper";
@@ -1720,7 +2456,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             RebuildTrayMenu();
             BroadcastAll("config", _configService.Current);
         };
-        var overItem = new ToolStripMenuItem("Поверх обоев (позади окон)") { Checked = _configService.Current.DesktopMode == "overlay" };
+        var overItem = new ToolStripMenuItem(Tr("Поверх обоев (позади окон)", "Overlay (above wallpaper, behind windows)")) { Checked = _configService.Current.DesktopMode == "overlay" };
         overItem.Click += (_, _) =>
         {
             _configService.Current.DesktopMode = "overlay";
@@ -1731,7 +2467,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             RebuildTrayMenu();
             BroadcastAll("config", _configService.Current);
         };
-        var hideTbItem = new ToolStripMenuItem("Скрывать панель задач (по наведению вниз)") { Checked = _configService.Current.AutoHideTaskbar };
+        var hideTbItem = new ToolStripMenuItem(Tr("Скрывать панель задач (по наведению вниз)", "Auto-hide taskbar (hover bottom edge)")) { Checked = _configService.Current.AutoHideTaskbar };
         hideTbItem.Click += (_, _) =>
         {
             _configService.Current.AutoHideTaskbar = !_configService.Current.AutoHideTaskbar;
@@ -1748,11 +2484,11 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         menu.Items.Add(new ToolStripSeparator());
 
-        var pauseItem = new ToolStripMenuItem("Пауза обоев") { Checked = _manualPaused };
+        var pauseItem = new ToolStripMenuItem(Tr("Пауза обоев", "Pause live wallpaper")) { Checked = _manualPaused };
         pauseItem.Click += (_, _) => SetManualWallpaperPaused(!_manualPaused);
         menu.Items.Add(pauseItem);
 
-        var autoStartItem = new ToolStripMenuItem("Автозагрузка с Windows") { Checked = IsAutoStartEnabled() };
+        var autoStartItem = new ToolStripMenuItem(Tr("Автозагрузка с Windows", "Start with Windows")) { Checked = IsAutoStartEnabled() };
         autoStartItem.Click += (_, _) =>
         {
             SetAutoStartEnabled(!IsAutoStartEnabled());
@@ -1762,7 +2498,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         menu.Items.Add(new ToolStripSeparator());
 
-        var exitItem = new ToolStripMenuItem("Выход");
+        var exitItem = new ToolStripMenuItem(Tr("Выход", "Quit"));
         exitItem.Click += (_, _) => ExitApplication();
         menu.Items.Add(exitItem);
 
@@ -1840,8 +2576,116 @@ public sealed class TrayApplicationContext : ApplicationContext
         Win32Interop.SystemParametersInfo(Win32Interop.SPI_SETDESKWALLPAPER, 0, null, Win32Interop.SPIF_SENDCHANGE);
 
         _trayIcon.Visible = false;
+        _trayIcon.ContextMenuStrip?.Dispose();
         _trayIcon.Dispose();
+        try { _showSettingsWaitHandle?.Unregister(null); } catch { }
+        try { _showSettingsEvent?.Dispose(); } catch { }
+        try { _trayBoldFont?.Dispose(); } catch { }
+        _configService.Dispose();
         _uiMarshal.Dispose();
         ExitThread();
+    }
+
+    private void RememberResolvedCover(string trackKey, string url)
+    {
+        if (string.IsNullOrWhiteSpace(trackKey) || string.IsNullOrWhiteSpace(url)) return;
+        if (_resolvedCoverCache.Count > 48) _resolvedCoverCache.Clear();
+        _resolvedCoverCache[trackKey] = url;
+    }
+
+    private async Task EnsureTrackCoverAsync(
+        string trackKey,
+        string title,
+        string artist,
+        string album,
+        string remoteArtworkUrl,
+        int delayMs)
+    {
+        if (string.IsNullOrWhiteSpace(trackKey) || string.IsNullOrWhiteSpace(title)) return;
+        if (!_coverLookupInFlight.TryAdd(trackKey, 1)) return;
+        try
+        {
+            if (delayMs > 0)
+                await Task.Delay(delayMs).ConfigureAwait(false);
+
+            MediaStateDto curSnap;
+            lock (_mediaLock) { curSnap = _lastBroadcastMedia; }
+            if (!curSnap.HasMedia || curSnap.TrackKey != trackKey) return;
+
+            bool hasLocalAlready = !string.IsNullOrWhiteSpace(curSnap.ThumbnailDataUrl) &&
+                curSnap.ThumbnailDataUrl.StartsWith($"http://127.0.0.1:{_proxy.Port}/", StringComparison.OrdinalIgnoreCase);
+            if (hasLocalAlready && string.IsNullOrWhiteSpace(remoteArtworkUrl))
+                return;
+
+            string? resolved = null;
+            if (!string.IsNullOrWhiteSpace(remoteArtworkUrl) &&
+                remoteArtworkUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            {
+                resolved = await _proxy.FetchAndCacheRemoteCoverAsync(remoteArtworkUrl).ConfigureAwait(false);
+            }
+
+            if (string.IsNullOrEmpty(resolved))
+            {
+                var smtcCur = _smtc.CurrentState;
+                if (smtcCur.TrackKey == trackKey && !string.IsNullOrWhiteSpace(smtcCur.ThumbnailDataUrl))
+                    resolved = smtcCur.ThumbnailDataUrl;
+            }
+
+            if (string.IsNullOrEmpty(resolved) && !hasLocalAlready)
+            {
+                resolved = await _proxy.LookupItunesCoverAsync(title, artist, album).ConfigureAwait(false);
+            }
+
+            if (string.IsNullOrEmpty(resolved)) return;
+            RememberResolvedCover(trackKey, resolved);
+
+            MediaStateDto? toBroadcast = null;
+            lock (_mediaLock)
+            {
+                if (_lastBroadcastMedia.HasMedia &&
+                    _lastBroadcastMedia.TrackKey == trackKey &&
+                    !string.Equals(_lastBroadcastMedia.ThumbnailDataUrl, resolved, StringComparison.Ordinal))
+                {
+                    var m = _lastBroadcastMedia;
+                    long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    double rate = m.PlaybackRate is >= 0.25 and <= 4.0 ? m.PlaybackRate : 1.0;
+                    double livePos = m.Status == "Playing" && m.LastUpdatedUnixMs > 0
+                        ? m.PositionMs + Math.Max(0, nowUnix - m.LastUpdatedUnixMs) * rate
+                        : m.PositionMs;
+                    if (m.DurationMs > 0) livePos = Math.Min(m.DurationMs, livePos);
+                    toBroadcast = new MediaStateDto
+                    {
+                        HasMedia = m.HasMedia,
+                        Source = m.Source,
+                        SessionId = m.SessionId,
+                        AppName = m.AppName,
+                        RawTitle = m.RawTitle,
+                        Title = m.Title,
+                        Artist = m.Artist,
+                        Album = m.Album,
+                        TrackKey = m.TrackKey,
+                        Status = m.Status,
+                        PositionMs = livePos,
+                        DurationMs = m.DurationMs,
+                        PlaybackRate = rate,
+                        LastUpdatedUnixMs = nowUnix,
+                        ThumbnailDataUrl = resolved,
+                        CanSeek = m.CanSeek,
+                        IsShuffle = m.IsShuffle,
+                        RepeatMode = m.RepeatMode,
+                        Sessions = m.Sessions
+                    };
+                    _lastBroadcastMedia = toBroadcast;
+                }
+            }
+
+            if (toBroadcast is not null)
+                BroadcastAll("media", toBroadcast);
+        }
+        catch { }
+        finally
+        {
+            _coverLookupInFlight.TryRemove(trackKey, out _);
+        }
     }
 }

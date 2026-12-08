@@ -42,13 +42,20 @@ export function computeSafeSlots(
     config.lyricsStyle === 'kinetic' ||
     config.lyricsStyle === 'poster' ||
     config.lyricsStyle === 'typewriter';
-  const hasChatOrCode = config.lyricsStyle === 'chat' || config.lyricsStyle === 'code';
+  const hasChatOrCode =
+    config.lyricsStyle === 'chat' ||
+    config.lyricsStyle === 'code' ||
+    config.lyricsStyle === 'cursor' ||
+    config.lyricsStyle === 'depth';
   const hasVinyl =
     config.visualizerStyle === 'vinyl' ||
     config.visualizerStyle === 'cassette' ||
     config.visualizerStyle === 'cd' ||
     config.visualizerStyle === 'orb' ||
-    config.visualizerStyle === 'radial';
+    config.visualizerStyle === 'radial' ||
+    config.visualizerStyle === 'lily' ||
+    config.visualizerStyle === 'lycoris' ||
+    (config.visualizerStyle as string) === 'sakura';
   const hasBars = config.visualizerStyle === 'bars';
   const hasDock = config.showTrackDock;
   const hasPlayer = config.showFloatingPlayer;

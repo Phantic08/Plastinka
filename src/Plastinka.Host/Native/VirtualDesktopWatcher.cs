@@ -1,28 +1,13 @@
-using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
 namespace Plastinka.Host.Native;
 
 /// <summary>
-/// Detects Windows 10/11 Virtual Desktop switches (Win+Ctrl+Left/Right, Win+Tab) using both
-/// registry CurrentVirtualDesktop GUID tracking and Explorer's IVirtualDesktopManager COM API,
-/// so embedded desktop surfaces automatically recover without ever breaking or needing a restart.
+/// Detects Windows 10/11 Virtual Desktop switches (Win+Ctrl+Left/Right, Win+Tab) and Explorer shell restarts
+/// via registry CurrentVirtualDesktop GUID tracking so desktop surfaces recover automatically.
 /// </summary>
 public sealed class VirtualDesktopWatcher : IDisposable
 {
-    [ComImport]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    [Guid("a5cd92ff-29be-454c-8d04-d82879fb3f1b")]
-    private interface IVirtualDesktopManager
-    {
-        int IsWindowOnCurrentVirtualDesktop(IntPtr topLevelWindow, out bool onCurrentDesktop);
-        int GetWindowDesktopId(IntPtr topLevelWindow, out Guid desktopId);
-        int MoveWindowToDesktop(IntPtr topLevelWindow, ref Guid desktopId);
-    }
-
-    private static readonly Guid ClsidVirtualDesktopManager = new("aa509086-5ca9-4c25-8f95-589d3c07b48a");
-
-    private readonly IVirtualDesktopManager? _vdm;
     private readonly System.Threading.Timer _timer;
     private string _lastDesktopGuid = "";
     private IntPtr _lastProgmanHandle = IntPtr.Zero;
@@ -32,14 +17,6 @@ public sealed class VirtualDesktopWatcher : IDisposable
 
     public VirtualDesktopWatcher()
     {
-        try
-        {
-            var t = Type.GetTypeFromCLSID(ClsidVirtualDesktopManager);
-            if (t is not null)
-                _vdm = Activator.CreateInstance(t) as IVirtualDesktopManager;
-        }
-        catch { }
-
         _lastDesktopGuid = ReadCurrentDesktopGuid();
         _lastProgmanHandle = Win32Interop.FindWindow("Progman", null);
 
@@ -47,20 +24,7 @@ public sealed class VirtualDesktopWatcher : IDisposable
         {
             if (_disposed) return;
             try { CheckForChanges(); } catch { }
-        }, null, 600, 450);
-    }
-
-    public bool IsWindowOnCurrentDesktop(IntPtr hwnd)
-    {
-        if (_vdm is null || hwnd == IntPtr.Zero) return true;
-        try
-        {
-            return _vdm.IsWindowOnCurrentVirtualDesktop(hwnd, out bool onCur) == 0 && onCur;
-        }
-        catch
-        {
-            return true;
-        }
+        }, null, 1200, 1200);
     }
 
     private void CheckForChanges()

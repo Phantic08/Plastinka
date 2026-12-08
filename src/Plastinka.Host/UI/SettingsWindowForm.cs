@@ -7,7 +7,7 @@ using Microsoft.Web.WebView2.WinForms;
 namespace Plastinka.Host.UI;
 
 /// <summary>
-/// Compact, hide-to-tray Control & Settings window (460x660) rendered via WebView2 with native dark titlebar.
+/// Compact, hide-to-tray Control & Settings window (760x585) rendered via WebView2 with native dark titlebar.
 /// Opens on startup so the user immediately sees what is playing on the device, can configure presets/monitors,
 /// and can hide it to the system tray anytime while the live desktop stays running.
 /// </summary>
@@ -33,6 +33,9 @@ public sealed class SettingsWindowForm : Form
 
     private volatile bool _webViewReady;
     private volatile bool _allowClose;
+    private volatile bool _desiredSuspended;
+    private volatile bool _isSuspended;
+    private int _suspendSeq;
 
     public event Action<SettingsWindowForm, ClientCommand>? CommandReceived;
     public event Action<SettingsWindowForm>? Ready;
@@ -94,7 +97,12 @@ public sealed class SettingsWindowForm : Form
         {
             if (WindowState == FormWindowState.Minimized)
             {
+                SetWebViewSuspended(true);
                 MinimizedToTaskbar?.Invoke();
+            }
+            else if (Visible)
+            {
+                SetWebViewSuspended(false);
             }
         };
 
@@ -160,8 +168,21 @@ public sealed class SettingsWindowForm : Form
         if (!Visible) Show();
         if (WindowState == FormWindowState.Minimized)
             WindowState = FormWindowState.Normal;
+        SetWebViewSuspended(false);
         BringToFront();
-        Activate();
+        bool prevTopMost = TopMost;
+        try
+        {
+            // Momentary TopMost toggle reliably lifts the window above Explorer when reopened via Plastinka.exe
+            TopMost = true;
+            Activate();
+            Plastinka.Host.Native.Win32Interop.SetForegroundWindow(Handle);
+        }
+        catch { }
+        finally
+        {
+            TopMost = prevTopMost;
+        }
     }
 
     /// <summary>
@@ -177,6 +198,7 @@ public sealed class SettingsWindowForm : Form
             return;
         }
         Hide();
+        SetWebViewSuspended(true);
     }
 
     public void HideToTray()
@@ -188,7 +210,43 @@ public sealed class SettingsWindowForm : Form
             return;
         }
         Hide();
+        SetWebViewSuspended(true);
         HiddenToTray?.Invoke();
+    }
+
+    private async void SetWebViewSuspended(bool suspend)
+    {
+        _desiredSuspended = suspend;
+        int seq = Interlocked.Increment(ref _suspendSeq);
+        if (!_webViewReady || IsDisposed || _webView.IsDisposed) return;
+        try
+        {
+            var core = _webView.CoreWebView2;
+            if (core is null) return;
+            if (suspend)
+            {
+                if (_isSuspended) return;
+                bool ok = await core.TrySuspendAsync();
+                if (!_desiredSuspended || seq != Volatile.Read(ref _suspendSeq))
+                {
+                    if (!IsDisposed && !_webView.IsDisposed)
+                    {
+                        try { core.Resume(); } catch { }
+                    }
+                    _isSuspended = false;
+                }
+                else
+                {
+                    _isSuspended = ok;
+                }
+            }
+            else
+            {
+                core.Resume();
+                _isSuspended = false;
+            }
+        }
+        catch { }
     }
 
     protected override void Dispose(bool disposing)
@@ -235,6 +293,9 @@ public sealed class SettingsWindowForm : Form
             PostJsonOnUiThread(json);
         }
     }
+
+    /// <summary>Must only be called from the UI thread (used by batched BroadcastAll).</summary>
+    public void PostJsonDirectOnUi(string json) => PostJsonOnUiThread(json);
 
     private void PostJsonOnUiThread(string json)
     {

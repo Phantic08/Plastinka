@@ -151,7 +151,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       updatedAt: now,
     };
 
-    postMediaState(payload).then((res) => sendResponse(res));
+    postMediaState({ ...payload, audible, tabId }).then((res) => sendResponse(res));
     return true;
   }
 

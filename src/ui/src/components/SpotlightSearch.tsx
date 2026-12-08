@@ -157,7 +157,8 @@ export const SpotlightSearch: React.FC<SpotlightSearchProps> = ({
           </button>
           {query.trim() && (
             <button className="aura-btn" onClick={pinDirectLink}>
-              <Link2 size={13} /> {t.spotlightPinAndPlay} «{query.trim().slice(0, 26)}»
+              <Link2 size={13} /> {t.spotlightPinAndPlay}{' '}
+              {lang === 'en' ? `“${query.trim().slice(0, 26)}”` : `«${query.trim().slice(0, 26)}»`}
             </button>
           )}
           {!hasYtDlp && (

@@ -70,4 +70,4 @@ if (-not (Test-Path $ModelPath)) {
 }
 
 Write-Host ""
-Write-Host "Done! Restart Plastinka — Local AI word alignment is ready." -ForegroundColor Green
+Write-Host "Done! Restart Plastinka — fast GPU Center+HPSS Local AI word alignment is ready." -ForegroundColor Green

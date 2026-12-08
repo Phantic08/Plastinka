@@ -91,12 +91,19 @@ final class PlastinkaMacApp: NSObject, NSApplicationDelegate, WKScriptMessageHan
         rebuildMenu()
     }
 
+    private func isRussianLocale() -> Bool {
+        return (Locale.preferredLanguages.first ?? "").lowercased().hasPrefix("ru")
+    }
+
     private func rebuildMenu() {
+        let ru = isRussianLocale()
         let menu = NSMenu()
-        menu.addItem(withTitle: "Настройки Plastinka", action: #selector(openSettings), keyEquivalent: ",")
-        menu.addItem(withTitle: editMode ? "Готово (закрепить на столе)" : "Настроить расположение виджетов", action: #selector(toggleEditMode), keyEquivalent: "e")
+        menu.addItem(withTitle: ru ? "Настройки Plastinka" : "Plastinka Settings", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(withTitle: editMode
+            ? (ru ? "Готово (закрепить на столе)" : "Done (pin to desktop)")
+            : (ru ? "Настроить расположение виджетов" : "Arrange widgets"), action: #selector(toggleEditMode), keyEquivalent: "e")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Выйти из Plastinka", action: #selector(quitApp), keyEquivalent: "q")
+        menu.addItem(withTitle: ru ? "Выйти из Plastinka" : "Quit Plastinka", action: #selector(quitApp), keyEquivalent: "q")
         for item in menu.items { item.target = self }
         statusItem.menu = menu
     }
@@ -180,7 +187,7 @@ final class PlastinkaMacApp: NSObject, NSApplicationDelegate, WKScriptMessageHan
             backing: .buffered,
             defer: false
         )
-        win.title = "Plastinka — Настройки"
+        win.title = isRussianLocale() ? "Plastinka — Настройки" : "Plastinka — Settings"
         win.center()
         win.isReleasedWhenClosed = false
         win.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.05, blue: 0.07, alpha: 1.0)

@@ -18,8 +18,11 @@ public sealed class TaskbarAutoHideManager : IDisposable
 
     private bool _enabled;
     private bool _disposed;
+    private int _lastCursorX = int.MinValue;
+    private int _lastCursorY = int.MinValue;
+    private IntPtr _lastFgHwnd = IntPtr.Zero;
+    private long _lastFullScanMono;
 
-    public bool Enabled => _enabled;
 
     public TaskbarAutoHideManager()
     {
@@ -172,13 +175,26 @@ public sealed class TaskbarAutoHideManager : IDisposable
     {
         if (!_enabled || _disposed) return;
 
+        bool hasCursor = Win32Interop.GetCursorPos(out var pt);
+        var fgHwnd = Win32Interop.GetForegroundWindow();
+        long nowMono = Environment.TickCount64;
+
+        // Fast early-out when cursor & foreground window haven't moved and no hide deadlines are armed
+        if (!immediateHide && _hideDeadlines.Count == 0 && hasCursor &&
+            pt.X == _lastCursorX && pt.Y == _lastCursorY && fgHwnd == _lastFgHwnd &&
+            nowMono - _lastFullScanMono < 1200)
+        {
+            return;
+        }
+        if (hasCursor) { _lastCursorX = pt.X; _lastCursorY = pt.Y; }
+        _lastFgHwnd = fgHwnd;
+        _lastFullScanMono = nowMono;
+
         var taskbars = EnumerateTaskbars();
         if (taskbars.Count == 0) return;
 
-        bool hasCursor = Win32Interop.GetCursorPos(out var pt);
         bool shellFlyoutOpen = !immediateHide && IsShellFlyoutOrMenuOpen();
         bool cursorOnPopup = hasCursor && !immediateHide && IsCursorOverPopupOrTaskbar(pt);
-        long nowMono = Environment.TickCount64;
 
         foreach (var hwnd in taskbars)
         {

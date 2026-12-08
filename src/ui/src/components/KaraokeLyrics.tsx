@@ -1,7 +1,62 @@
 import React, { useEffect, useRef } from 'react';
-import type { LyricsPayload, LyricsWordMode } from '../types/aura';
+import type { LyricsLine, LyricsPayload, LyricsWordMode } from '../types/aura';
 import { findActiveLyricIndex } from '../utils/lyricsSync';
 import { LyricWords } from './LyricWords';
+
+interface KaraokeRowProps {
+  line: LyricsLine;
+  nextLineTimeMs?: number;
+  isActive: boolean;
+  isPast: boolean;
+  opacity: number;
+  livePosMs: number;
+  wordMode: LyricsWordMode;
+  sizeScale: number;
+  accentRgb: string;
+  canSeek: boolean;
+  onSeek: (ms: number) => void;
+  activeRef?: React.RefObject<HTMLDivElement | null>;
+}
+
+const KaraokeRow: React.FC<KaraokeRowProps> = React.memo(
+  ({ line, nextLineTimeMs, isActive, isPast, opacity, livePosMs, wordMode, sizeScale, accentRgb, canSeek, onSeek, activeRef }) => (
+    <div
+      ref={isActive ? activeRef : undefined}
+      onClick={() => canSeek && onSeek(line.timeMs)}
+      style={{
+        fontFamily: 'var(--font-display)',
+        fontSize: Math.round((isActive ? 25 : 18) * sizeScale),
+        fontWeight: isActive ? 800 : 600,
+        lineHeight: 1.26,
+        letterSpacing: '-0.015em',
+        color: isActive ? '#ffffff' : isPast ? 'rgba(255,255,255,0.82)' : 'rgba(255,255,255,0.72)',
+        opacity,
+        textShadow: isActive && wordMode === 'line' ? `0 0 22px rgba(${accentRgb}, 0.80)` : 'none',
+        transform: isActive ? 'translateX(4px)' : 'none',
+        cursor: canSeek ? 'pointer' : 'default',
+        transition: 'opacity 0.2s ease, transform 0.2s ease',
+        display: isActive && wordMode !== 'line' ? 'flex' : 'block',
+        flexWrap: 'wrap',
+        columnGap: '0.26em',
+        rowGap: '0.06em',
+      }}
+    >
+      {isActive && wordMode !== 'line' ? (
+        <LyricWords
+          line={line}
+          positionMs={livePosMs}
+          wordMode={wordMode}
+          accentRgb={accentRgb}
+          dimAlpha={0.34}
+          glowStrength={0.85}
+          nextLineTimeMs={nextLineTimeMs}
+        />
+      ) : (
+        line.text
+      )}
+    </div>
+  )
+);
 
 interface KaraokeLyricsProps {
   lyrics: LyricsPayload | null;
@@ -18,7 +73,7 @@ interface KaraokeLyricsProps {
 
 /**
  * Pure Apple Music-style borderless floating lyrics stream:
- * - Zero top header, zero +0.5/-0.5 buttons, zero provider badges — ONLY pure floating song lines!
+ * - Inactive rows are React.memo'd with constant livePosMs=0 so ONLY the single active line diffs per frame!
  * - Smooth top & bottom alpha mask fade; click any line to seek.
  */
 export const KaraokeLyrics: React.FC<KaraokeLyricsProps> = ({
@@ -111,46 +166,24 @@ export const KaraokeLyrics: React.FC<KaraokeLyricsProps> = ({
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {lyrics!.lines.map((line, i) => {
           const isActive = i === activeIdx;
-          const isPast = i < activeIdx;
           const dist = activeIdx >= 0 ? Math.abs(i - activeIdx) : i;
           const opacity = isActive ? 1 : dist === 1 ? 0.46 : dist === 2 ? 0.30 : 0.18;
-
           return (
-            <div
+            <KaraokeRow
               key={i}
-              ref={isActive ? activeRef : null}
-              onClick={() => canSeek && onSeek(line.timeMs)}
-              style={{
-                fontFamily: 'var(--font-display)',
-                fontSize: Math.round((isActive ? 25 : 18) * sizeScale),
-                fontWeight: isActive ? 800 : 600,
-                lineHeight: 1.26,
-                letterSpacing: '-0.015em',
-                color: isActive ? '#ffffff' : isPast ? 'rgba(255,255,255,0.82)' : 'rgba(255,255,255,0.72)',
-                opacity,
-                textShadow: isActive && wordMode === 'line' ? `0 0 22px rgba(${accentRgb}, 0.80)` : 'none',
-                transform: isActive ? 'translateX(4px)' : 'none',
-                cursor: canSeek ? 'pointer' : 'default',
-                transition: 'opacity 0.24s ease, transform 0.24s ease, font-size 0.2s ease',
-                display: isActive && wordMode !== 'line' ? 'flex' : 'block',
-                flexWrap: 'wrap',
-                columnGap: '0.26em',
-                rowGap: '0.06em',
-              }}
-            >
-              {isActive && wordMode !== 'line' ? (
-                <LyricWords
-                  line={line}
-                  positionMs={positionMs}
-                  wordMode={wordMode}
-                  accentRgb={accentRgb}
-                  dimAlpha={0.34}
-                  glowStrength={0.85}
-                />
-              ) : (
-                line.text
-              )}
-            </div>
+              line={line}
+              nextLineTimeMs={lyrics!.lines[i + 1]?.timeMs}
+              isActive={isActive}
+              isPast={i < activeIdx}
+              opacity={opacity}
+              livePosMs={isActive && wordMode !== 'line' ? positionMs : 0}
+              wordMode={wordMode}
+              sizeScale={sizeScale}
+              accentRgb={accentRgb}
+              canSeek={canSeek}
+              onSeek={onSeek}
+              activeRef={isActive ? activeRef : undefined}
+            />
           );
         })}
       </div>

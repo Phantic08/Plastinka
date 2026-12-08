@@ -1,6 +1,6 @@
 import React from 'react';
 import type { LyricsLine, LyricsPayload, LyricsWordMode } from '../types/aura';
-import { findActiveLyricIndex } from '../utils/lyricsSync';
+import { findActiveLyricIndex, getInstrumentalBreakState } from '../utils/lyricsSync';
 
 interface CodeLyricsProps {
   lyrics: LyricsPayload | null;
@@ -101,7 +101,12 @@ function getMinimalStatement(idx: number): CodeTemplate {
   }
 }
 
-function buildTypedSlices(line: LyricsLine, positionMs: number, wordMode: LyricsWordMode): { typed: string; ghost: string; done: boolean } {
+function buildTypedSlices(
+  line: LyricsLine,
+  positionMs: number,
+  wordMode: LyricsWordMode,
+  nextLineTimeMs?: number
+): { typed: string; ghost: string; done: boolean } {
   const full = line.text || '';
   if (!full) return { typed: '', ghost: '', done: true };
 
@@ -109,29 +114,45 @@ function buildTypedSlices(line: LyricsLine, positionMs: number, wordMode: Lyrics
     const typedParts: string[] = [];
     const ghostParts: string[] = [];
     let reachedFuture = false;
+    let partialWord = false;
+    const words = line.words;
+    const hasNextLine = typeof nextLineTimeMs === 'number' && Number.isFinite(nextLineTimeMs);
 
-    for (let i = 0; i < line.words.length; i++) {
-      const w = line.words[i];
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
       if (reachedFuture || positionMs < w.timeMs) {
         reachedFuture = true;
         ghostParts.push(w.text);
         continue;
       }
-      if (wordMode === 'word' || positionMs >= w.endMs) {
+      const isLast = i === words.length - 1;
+      const nextBoundary = !isLast
+        ? words[i + 1].timeMs
+        : hasNextLine
+          ? nextLineTimeMs! - 22
+          : w.endMs;
+      const wEnd = isLast && hasNextLine
+        ? Math.min(w.endMs, nextBoundary)
+        : Math.min(w.endMs, Math.max(w.timeMs + 28, nextBoundary));
+
+      if (wordMode === 'word' || positionMs >= wEnd) {
         typedParts.push(w.text);
         continue;
       }
-      const dur = Math.max(55, w.endMs - w.timeMs);
+      const dur = Math.max(28, wEnd - w.timeMs);
       const p = Math.max(0, Math.min(1, (positionMs - w.timeMs) / dur));
       const chars = Math.max(1, Math.ceil(p * w.text.length));
       typedParts.push(w.text.slice(0, chars));
       const rem = w.text.slice(chars);
-      if (rem) ghostParts.push(rem);
+      if (rem) {
+        ghostParts.push(rem);
+        partialWord = true;
+      }
       reachedFuture = true;
     }
 
     const typed = typedParts.join(' ');
-    const needsLeadingSpace = typed.length > 0 && ghostParts.length > 0 && !ghostParts[0].startsWith(' ') && typedParts.length < line.words.length && !line.words[typedParts.length - 1]?.text.endsWith(ghostParts[0]);
+    const needsLeadingSpace = typed.length > 0 && ghostParts.length > 0 && !partialWord;
     const ghost = (needsLeadingSpace ? ' ' : '') + ghostParts.join(' ');
     return { typed, ghost, done: ghostParts.length === 0 };
   }
@@ -140,7 +161,11 @@ function buildTypedSlices(line: LyricsLine, positionMs: number, wordMode: Lyrics
     return { typed: full, ghost: '', done: true };
   }
 
-  const dur = Math.max(300, line.endMs - line.timeMs);
+  const cappedEnd =
+    typeof nextLineTimeMs === 'number' && Number.isFinite(nextLineTimeMs)
+      ? Math.min(line.endMs, nextLineTimeMs - 22)
+      : line.endMs;
+  const dur = Math.max(200, cappedEnd - line.timeMs);
   const p = Math.max(0, Math.min(1, (positionMs - line.timeMs) / dur));
   const len = Math.min(full.length, Math.max(1, Math.ceil(p * full.length)));
   return { typed: full.slice(0, len), ghost: full.slice(len), done: len >= full.length };
@@ -172,25 +197,10 @@ export const CodeLyrics: React.FC<CodeLyricsProps> = ({
 
   const lines = isSynced ? lyrics!.lines : [];
   const activeIdx = isSynced ? findActiveLyricIndex(lines, positionMs) : -1;
-  const currentLine = activeIdx >= 0 ? lines[activeIdx] : null;
-  const nextLine =
-    activeIdx >= 0 && activeIdx + 1 < lines.length
-      ? lines[activeIdx + 1]
-      : activeIdx < 0 && lines.length > 0
-        ? lines[0]
-        : null;
-
-  const isBeforeIntro = isSynced && activeIdx < 0 && lines.length > 0;
-  const isLongBreak =
-    currentLine !== null &&
-    nextLine !== null &&
-    nextLine.timeMs - currentLine.endMs >= 3200 &&
-    positionMs > currentLine.endMs + 450;
-  const isOutroSilence =
-    currentLine !== null &&
-    nextLine === null &&
-    positionMs > currentLine.endMs + 1400;
-  const showIdleComment = isBeforeIntro || isLongBreak || isOutroSilence;
+  const showIdleComment =
+    isSynced &&
+    ((activeIdx < 0 && lines.length > 0) ||
+      getInstrumentalBreakState(lines, activeIdx, positionMs).isBreak);
 
   const maxVisible = showIdleComment ? 3 : 4;
   const startIdx = Math.max(0, activeIdx - (maxVisible - 1));
@@ -255,7 +265,9 @@ export const CodeLyrics: React.FC<CodeLyricsProps> = ({
           const rowOpacity = isCurrent ? 1 : age === 1 ? 0.56 : age === 2 ? 0.32 : 0.18;
           const tpl = getMinimalStatement(realIdx);
 
-          const slices = isCurrent ? buildTypedSlices(line, positionMs, wordMode) : { typed: line.text, ghost: '', done: true };
+          const slices = isCurrent
+            ? buildTypedSlices(line, positionMs, wordMode, lines[realIdx + 1]?.timeMs)
+            : { typed: line.text, ghost: '', done: true };
           const typedText = escapeStr(slices.typed);
           const ghostText = isCurrent ? escapeStr(slices.ghost) : '';
           const finishedLine = slices.done;

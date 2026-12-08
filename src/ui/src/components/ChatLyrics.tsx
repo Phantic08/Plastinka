@@ -1,6 +1,6 @@
 import React from 'react';
 import type { LyricsPayload, LyricsWordMode } from '../types/aura';
-import { findActiveLyricIndex, formatDuration } from '../utils/lyricsSync';
+import { findActiveLyricIndex, formatDuration, getInstrumentalBreakState } from '../utils/lyricsSync';
 import { LyricWords } from './LyricWords';
 
 interface ChatLyricsProps {
@@ -101,25 +101,9 @@ export const ChatLyrics: React.FC<ChatLyricsProps> = ({
 
   const lines = lyrics!.lines;
   const activeIdx = findActiveLyricIndex(lines, positionMs);
-  const currentLine = activeIdx >= 0 ? lines[activeIdx] : null;
-  const nextLine =
-    activeIdx >= 0 && activeIdx + 1 < lines.length
-      ? lines[activeIdx + 1]
-      : activeIdx < 0 && lines.length > 0
-        ? lines[0]
-        : null;
-
-  const isBeforeIntro = activeIdx < 0 && lines.length > 0;
-  const isLongBreak =
-    currentLine !== null &&
-    nextLine !== null &&
-    nextLine.timeMs - currentLine.endMs >= 3200 &&
-    positionMs > currentLine.endMs + 450;
-  const isOutroSilence =
-    currentLine !== null &&
-    nextLine === null &&
-    positionMs > currentLine.endMs + 1400;
-  const showTypingBubble = isBeforeIntro || isLongBreak || isOutroSilence;
+  const showTypingBubble =
+    (activeIdx < 0 && lines.length > 0) ||
+    getInstrumentalBreakState(lines, activeIdx, positionMs).isBreak;
 
   // Show up to 4 recent messages stacked cleanly upward (older ones dissolve softly via top alpha mask!)
   const maxVisible = showTypingBubble ? 3 : 4;
@@ -193,6 +177,7 @@ export const ChatLyrics: React.FC<ChatLyricsProps> = ({
                   accentRgb={accentRgb}
                   dimAlpha={0.34}
                   glowStrength={0.78}
+                  nextLineTimeMs={lines[realIdx + 1]?.timeMs}
                 />
               ) : (
                 line.text

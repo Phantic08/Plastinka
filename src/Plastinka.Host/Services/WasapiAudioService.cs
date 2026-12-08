@@ -44,10 +44,15 @@ public sealed class WasapiAudioService : IDisposable
     private float _fpDecimSum;
     private int _fpDecimN;
     private long _fpLastWriteUnixMs;
+    private long _fpClearedMonoMs;
     private readonly object _bufLock = new();
     private readonly object _captureLock = new();
 
     private readonly float[] _smoothedBands = new float[BandCount];
+    private readonly float[] _hannWindow = new float[FftSize];
+    private readonly int[] _bandBinStart = new int[BandCount];
+    private readonly int[] _bandBinEnd = new int[BandCount];
+    private readonly float[] _bandTilt = new float[BandCount];
     private readonly Complex[] _fftBuffer = new Complex[FftSize];
     private readonly StringBuilder _sb = new(256);
     private readonly System.Threading.Timer _silenceDecayTimer;
@@ -64,6 +69,9 @@ public sealed class WasapiAudioService : IDisposable
     private long _lastEmitTicks;
     private long _lastHealthCheckTicks;
     private int _silentTicks;
+    private volatile bool _decaySlowMode;
+    private volatile bool _ecoMode;
+    private volatile bool _fingerprintEnabled = true;
     private volatile bool _paused;
     private volatile bool _disposed;
 
@@ -71,6 +79,12 @@ public sealed class WasapiAudioService : IDisposable
 
     public WasapiAudioService()
     {
+        for (int i = 0; i < FftSize; i++)
+            _hannWindow[i] = (float)FastFourierTransform.HannWindow(i, FftSize);
+        for (int b = 0; b < BandCount; b++)
+            _bandTilt[b] = 1f + (b / (float)BandCount) * 0.28f;
+        RebuildBandLut(_sampleRate);
+
         _silenceDecayTimer = new System.Threading.Timer(_ =>
         {
             try { TickSilenceDecayAndWatchdog(); } catch { }
@@ -78,13 +92,71 @@ public sealed class WasapiAudioService : IDisposable
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
     }
 
+    private void RebuildBandLut(int sampleRate)
+    {
+        int sr = Math.Max(8000, sampleRate);
+        int halfBins = FftSize / 2;
+        double minFreq = 45.0;
+        double maxFreq = Math.Min(14500.0, sr * 0.45);
+        double binHz = (double)sr / FftSize;
+        for (int b = 0; b < BandCount; b++)
+        {
+            double f0 = minFreq * Math.Pow(maxFreq / minFreq, (double)b / BandCount);
+            double f1 = minFreq * Math.Pow(maxFreq / minFreq, (double)(b + 1) / BandCount);
+            int s = Math.Clamp((int)Math.Floor(f0 / binHz), 1, halfBins - 1);
+            int e = Math.Clamp((int)Math.Ceiling(f1 / binHz), s, halfBins - 1);
+            _bandBinStart[b] = s;
+            _bandBinEnd[b] = e;
+        }
+    }
+
     public void Start()
     {
         StartCapture();
-        _silenceDecayTimer.Change(40, 40);
+        _decaySlowMode = false;
+        _silenceDecayTimer.Change(60, 60);
     }
 
-    public void SetPaused(bool paused) => _paused = paused;
+    public void SetPaused(bool paused)
+    {
+        _paused = paused;
+    }
+
+    public void SetEcoMode(bool eco) => _ecoMode = eco;
+
+    public void SetFingerprintEnabled(bool enabled)
+    {
+        _fingerprintEnabled = enabled;
+        if (!enabled) ClearFingerprintRing();
+    }
+
+    /// <summary>
+    /// Wipes the acoustic fingerprint ring buffer on track switches or pause/resume so the AI offset matcher
+    /// never mixes previous-track audio with the newly started song.
+    /// </summary>
+    public void ClearFingerprintRing()
+    {
+        lock (_bufLock)
+        {
+            _fpCount = 0;
+            _fpWritePos = 0;
+            _fpDecimAcc = 0;
+            _fpDecimSum = 0f;
+            _fpDecimN = 0;
+            _fpLastWriteUnixMs = 0;
+            _fpClearedMonoMs = Environment.TickCount64;
+        }
+    }
+
+    public long MsSinceFingerprintCleared => Math.Max(0, Environment.TickCount64 - Volatile.Read(ref _fpClearedMonoMs));
+
+    public double FingerprintBufferedSeconds
+    {
+        get
+        {
+            lock (_bufLock) { return (double)_fpCount / FingerprintRate; }
+        }
+    }
 
     /// <summary>
     /// Captures the last N seconds (up to 6s) of 8 kHz mono system audio for acoustic offset matching
@@ -112,10 +184,10 @@ public sealed class WasapiAudioService : IDisposable
             actualSeconds = (double)avail / FingerprintRate;
         }
 
-        // Check signal energy so we don't try matching silence
+        // Check signal energy so we don't try matching total silence (0.0022 allows quiet Spotify intros!)
         double sumSq = 0;
         for (int i = 0; i < copy.Length; i++) sumSq += copy[i] * copy[i];
-        if (Math.Sqrt(sumSq / copy.Length) < 0.004) return false;
+        if (Math.Sqrt(sumSq / copy.Length) < 0.0022) return false;
 
         try
         {
@@ -194,6 +266,7 @@ public sealed class WasapiAudioService : IDisposable
                 }
 
                 _sampleRate = _capture.WaveFormat.SampleRate;
+                RebuildBandLut(_sampleRate);
                 _capture.DataAvailable += OnDataAvailable;
                 _capture.RecordingStopped += OnRecordingStopped;
                 _capture.StartRecording();
@@ -231,7 +304,9 @@ public sealed class WasapiAudioService : IDisposable
 
     private void OnDataAvailable(object? sender, WaveInEventArgs e)
     {
-        if (_paused || e.BytesRecorded <= 0 || _capture is null) return;
+        if (e.BytesRecorded <= 0 || _capture is null) return;
+        bool visualsPaused = _paused;
+        if (visualsPaused && !_fingerprintEnabled) return;
 
         var fmt = _capture.WaveFormat;
         int channels = Math.Max(1, fmt.Channels);
@@ -242,12 +317,52 @@ public sealed class WasapiAudioService : IDisposable
         int frames = e.BytesRecorded / frameBytes;
         if (frames <= 0) return;
 
+        // When wallpaper visuals are paused (e.g. maximized Spotify window while switching songs),
+        // only feed the ultra-light 8 kHz mono acoustic ring buffer (skip FFT & UI IPC completely!).
+        if (visualsPaused)
+        {
+            lock (_bufLock)
+            {
+                if (fmt.Encoding == WaveFormatEncoding.IeeeFloat && bytesPerSample == 4)
+                {
+                    for (int f = 0; f < frames; f++)
+                    {
+                        float sum = 0f;
+                        int baseOff = f * frameBytes;
+                        for (int ch = 0; ch < channels; ch++)
+                        {
+                            float s = BitConverter.ToSingle(e.Buffer, baseOff + ch * 4);
+                            if (float.IsFinite(s)) sum += s;
+                        }
+                        PushFingerprintSampleLocked(Math.Clamp(sum / channels, -2f, 2f));
+                    }
+                }
+                else if (bytesPerSample == 2)
+                {
+                    for (int f = 0; f < frames; f++)
+                    {
+                        float sum = 0f;
+                        int baseOff = f * frameBytes;
+                        for (int ch = 0; ch < channels; ch++)
+                            sum += BitConverter.ToInt16(e.Buffer, baseOff + ch * 2) / 32768f;
+                        PushFingerprintSampleLocked(Math.Clamp(sum / channels, -2f, 2f));
+                    }
+                }
+                _fpLastWriteUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            }
+            return;
+        }
+
         // 1-pole low-pass coefficient for ~135 Hz kick isolation directly in time domain
         float lpAlpha = Math.Clamp(2f * MathF.PI * 135f / Math.Max(8000, _sampleRate), 0.005f, 0.25f);
         // Only measure RMS on the newest tail (up to 512 samples = ~10ms) so transients are never smeared!
         int measureStart = Math.Max(0, frames - FftSize);
         int measuredFrames = Math.Max(1, frames - measureStart);
         float subSumSq = 0f;
+
+        bool recordFp = _fingerprintEnabled;
+        string? packetToEmit = null;
+        bool wakeDecayTimer = false;
 
         lock (_bufLock)
         {
@@ -275,7 +390,7 @@ public sealed class WasapiAudioService : IDisposable
 
                     _ringBuffer[_ringPos] = mono;
                     _ringPos = (_ringPos + 1) & (FftSize - 1);
-                    PushFingerprintSampleLocked(mono);
+                    if (recordFp) PushFingerprintSampleLocked(mono);
                 }
             }
             else if (bytesPerSample == 2)
@@ -294,10 +409,10 @@ public sealed class WasapiAudioService : IDisposable
 
                     _ringBuffer[_ringPos] = mono;
                     _ringPos = (_ringPos + 1) & (FftSize - 1);
-                    PushFingerprintSampleLocked(mono);
+                    if (recordFp) PushFingerprintSampleLocked(mono);
                 }
             }
-            _fpLastWriteUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (recordFp) _fpLastWriteUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
             float subRms = float.IsFinite(subSumSq) ? MathF.Sqrt(Math.Max(0f, subSumSq) / measuredFrames) : 0f;
 
@@ -315,58 +430,61 @@ public sealed class WasapiAudioService : IDisposable
 
             _lastDataTicks = Environment.TickCount64;
             _silentTicks = 0;
+            if (_decaySlowMode)
+            {
+                _decaySlowMode = false;
+                wakeDecayTimer = true;
+            }
 
             long elapsed = _lastDataTicks - _lastEmitTicks;
-            // Immediate emit on sharp kick hits (>=12ms) or smooth ~45Hz stream (>=22ms) to prevent UI-thread IPC stutter
-            if (elapsed >= 22 || (kickHit > 0.35f && elapsed >= 12))
+            int minInterval = _ecoMode ? 48 : 32;  // ~21 Hz eco / ~31 Hz normal (saves >50% UI IPC vs 45-83 Hz)
+            int kickInterval = _ecoMode ? 34 : 20;
+            if (elapsed >= minInterval || (kickHit > 0.38f && elapsed >= kickInterval))
             {
                 _lastEmitTicks = _lastDataTicks;
-                ComputeFftAndEmitLocked();
+                packetToEmit = ComputeFftAndBuildPacketLocked();
             }
         }
+
+        if (wakeDecayTimer && !_disposed)
+        {
+            try { _silenceDecayTimer.Change(60, 60); } catch { }
+        }
+        if (packetToEmit is not null)
+            CompactSpectrumUpdated?.Invoke(packetToEmit);
     }
 
-    private void ComputeFftAndEmitLocked()
+    private string? ComputeFftAndBuildPacketLocked()
     {
+        if (CompactSpectrumUpdated is null) return null;
+
         for (int i = 0; i < FftSize; i++)
         {
             float sample = _ringBuffer[(_ringPos + i) & (FftSize - 1)];
-            float win = (float)FastFourierTransform.HannWindow(i, FftSize);
-            _fftBuffer[i].X = sample * win;
+            _fftBuffer[i].X = sample * _hannWindow[i];
             _fftBuffer[i].Y = 0f;
         }
 
         FastFourierTransform.FFT(true, FftM, _fftBuffer);
 
-        int halfBins = FftSize / 2;
-        double minFreq = 45.0;
-        double maxFreq = Math.Min(14500.0, _sampleRate * 0.45);
-        double binHz = (double)_sampleRate / FftSize;
-
         float bassSum = 0f, midSum = 0f, trebleSum = 0f, peak = 0f;
 
         for (int b = 0; b < BandCount; b++)
         {
-            double t0 = (double)b / BandCount;
-            double t1 = (double)(b + 1) / BandCount;
-            double f0 = minFreq * Math.Pow(maxFreq / minFreq, t0);
-            double f1 = minFreq * Math.Pow(maxFreq / minFreq, t1);
+            int binStart = _bandBinStart[b];
+            int binEnd = _bandBinEnd[b];
 
-            int binStart = Math.Clamp((int)Math.Floor(f0 / binHz), 1, halfBins - 1);
-            int binEnd = Math.Clamp((int)Math.Ceiling(f1 / binHz), binStart, halfBins - 1);
-
-            float maxMag = 0f;
+            float maxMagSq = 0f;
             for (int k = binStart; k <= binEnd; k++)
             {
                 float re = _fftBuffer[k].X;
                 float im = _fftBuffer[k].Y;
-                float mag = MathF.Sqrt(re * re + im * im);
-                if (mag > maxMag) maxMag = mag;
+                float magSq = re * re + im * im;
+                if (magSq > maxMagSq) maxMagSq = magSq;
             }
 
-            float db = 20f * MathF.Log10(maxMag + 1e-6f);
-            float tilt = 1f + (b / (float)BandCount) * 0.28f;
-            float norm = Math.Clamp(((db + 58f) / 44f) * tilt, 0f, 1f);
+            float db = 20f * MathF.Log10(MathF.Sqrt(maxMagSq) + 1e-6f);
+            float norm = Math.Clamp(((db + 58f) / 44f) * _bandTilt[b], 0f, 1f);
             norm = MathF.Pow(norm, 1.25f);
 
             // Instant attack (0.85) so visuals NEVER lag behind drums, crisp release (0.35)
@@ -385,7 +503,7 @@ public sealed class WasapiAudioService : IDisposable
         _liveMid = Math.Clamp(midSum / 10f, 0f, 1f);
         _liveTreble = Math.Clamp(trebleSum / 10f, 0f, 1f);
 
-        EmitCompact(_liveBass, Math.Clamp(_beatImpulse, 0f, 1f), _liveMid, _liveTreble, peak < 0.008f && _liveBass < 0.01f);
+        return BuildCompactPacketLocked(_liveBass, Math.Clamp(_beatImpulse, 0f, 1f), _liveMid, _liveTreble, peak < 0.008f && _liveBass < 0.01f);
     }
 
     private void TickSilenceDecayAndWatchdog()
@@ -393,8 +511,8 @@ public sealed class WasapiAudioService : IDisposable
         if (_disposed) return;
 
         long now = Environment.TickCount64;
-        // Every 3 seconds, check if default audio output changed (headphones/Bluetooth/sleep) or capture died!
-        if (now - _lastHealthCheckTicks >= 3000)
+        // Every 4 seconds, check if default audio output changed (headphones/Bluetooth/sleep) or capture died
+        if (now - _lastHealthCheckTicks >= 4000)
         {
             _lastHealthCheckTicks = now;
             try
@@ -413,7 +531,10 @@ public sealed class WasapiAudioService : IDisposable
         }
 
         if (_paused) return;
-        if (now - _lastDataTicks <= 90) return;
+        if (now - _lastDataTicks <= 100) return;
+
+        string? packetToEmit = null;
+        bool enterSlowMode = false;
 
         lock (_bufLock)
         {
@@ -434,21 +555,37 @@ public sealed class WasapiAudioService : IDisposable
             if (!any && _beatImpulse == 0f && _liveBass == 0f)
             {
                 _silentTicks++;
-                if (_silentTicks > 2) return;
+                if (_silentTicks > 2)
+                {
+                    if (!_decaySlowMode)
+                    {
+                        _decaySlowMode = true;
+                        enterSlowMode = true;
+                    }
+                }
+                else
+                {
+                    packetToEmit = BuildCompactPacketLocked(_liveBass, _beatImpulse, _liveMid, _liveTreble, true);
+                }
             }
             else
             {
                 _silentTicks = 0;
+                packetToEmit = BuildCompactPacketLocked(_liveBass, _beatImpulse, _liveMid, _liveTreble, false);
             }
-
-            EmitCompact(_liveBass, _beatImpulse, _liveMid, _liveTreble, !any && _liveBass == 0f);
         }
+
+        if (enterSlowMode && !_disposed)
+        {
+            try { _silenceDecayTimer.Change(1000, 1000); } catch { }
+        }
+        if (packetToEmit is not null)
+            CompactSpectrumUpdated?.Invoke(packetToEmit);
     }
 
-    private void EmitCompact(float bass, float beat, float mid, float treble, bool isSilent)
+    private string? BuildCompactPacketLocked(float bass, float beat, float mid, float treble, bool isSilent)
     {
-        var handler = CompactSpectrumUpdated;
-        if (handler is null) return;
+        if (CompactSpectrumUpdated is null) return null;
 
         _sb.Clear();
         _sb.Append("s|");
@@ -463,7 +600,7 @@ public sealed class WasapiAudioService : IDisposable
             _sb.Append((int)MathF.Round(_smoothedBands[i] * 255f));
         }
 
-        handler(_sb.ToString());
+        return _sb.ToString();
     }
 
     public void Dispose()

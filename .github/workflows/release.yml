@@ -107,26 +107,25 @@ jobs:
           name: Plastinka ${{ github.ref_name }}
           generate_release_notes: true
           body: |
-            ## Easy Download & Setup / Быстрая установка
+            ## Quick Install / Быстрая установка
 
             | Platform / Платформа | Archive / Архив | Contents / Что внутри |
             | :--- | :--- | :--- |
-            | **Windows 10 / 11 (x64)** | `Plastinka-Windows-x64.zip` | `Plastinka.exe` + `browser-extension/` (v1.3.0) + `scripts/setup-ai.ps1` |
-            | **macOS 13+ (Apple Silicon)** | `Plastinka-macOS-arm64.zip` | Native `Plastinka.app` + `browser-extension/` (v1.3.0) |
-            | **Browser Extension (standalone)** | `Plastinka-Browser-Extension.zip` | MV3 Extension v1.3.0 for Chrome / Edge / Yandex / Brave / Opera |
+            | **Windows 10 / 11 (x64)** | `Plastinka-Windows-x64.zip` | `Plastinka.exe` + `browser-extension/` (`v1.4.0`) + `scripts/setup-ai.ps1` |
+            | **macOS 13+ (Apple Silicon)** | `Plastinka-macOS-arm64.zip` | Native `Plastinka.app` + `browser-extension/` (`v1.4.0`) |
+            | **Browser Extension only** | `Plastinka-Browser-Extension.zip` | MV3 Extension `v1.4.0` for Chrome / Edge / Yandex / Brave / Opera |
 
-            ### 1. Run Plastinka / Запуск
-            - **Windows:** Unzip `Plastinka-Windows-x64.zip` anywhere and run **`Plastinka.exe`**. Press **`Ctrl + Shift + A`** to open Settings.
-            - **macOS:** Unzip `Plastinka-macOS-arm64.zip`, drag **`Plastinka.app`** to Applications, and open it from the menu bar.
+            ### 1. Unzip & Launch / Распакуй и запусти
+            - **Windows:** Extract `Plastinka-Windows-x64.zip` anywhere and run **`Plastinka.exe`**. Press **`Ctrl + Shift + A`** for Settings (**EN / RU**). *(Requires [.NET 8 Desktop Runtime x64](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) if not already installed.)*
+            - **macOS:** Extract `Plastinka-macOS-arm64.zip`, drag **`Plastinka.app`** to Applications, and launch from the menu bar.
 
-            ### 2. Recommended: Install the Browser Extension (`v1.3.0`) / Обязательно поставь расширение браузера
-            Gives **1 ms hardware audio timing**, **native master-synced lyrics from Spotify Web & Yandex Music (0% CPU)**, exact track IDs, and instant cover art:
+            ### 2. Browser Extension (`v1.4.0`) — Recommended / Расширение браузера
+            Unlocks **1 ms hardware audio clock**, **instant HD covers**, and **native synced lyrics** for YT Music, Spotify Web & Yandex Music (`0% CPU`):
             1. Open `chrome://extensions` (or `browser://extensions` / `edge://extensions`).
-            2. Toggle **Developer mode / Режим разработчика** (top right).
-            3. Click **Load unpacked / Загрузить распакованное** and select the **`browser-extension/`** folder *(already inside the ZIP — or click **Open folder** in Plastinka Settings → Tracks)*.
+            2. Enable **Developer mode / Режим разработчика** (top right).
+            3. Click **Load unpacked / Загрузить распакованное расширение** and select the **`browser-extension/`** folder *(inside the ZIP, or click **Open folder** in Settings → Tracks)*.
 
-            ### 3. Optional: GPU-Accelerated Local AI Word Sync / Локальный ИИ на видеокарте
-            - Run `.\scripts\setup-ai.ps1` (Windows — installs GPU DirectML for NVIDIA / AMD / Intel DX12; pass `-CpuOnly` for CPU mode).
-            - Switch **GPU / Auto / CPU** anytime in **Settings → Lyrics**.
-            - First-time alignment takes **~1.5–10 sec** on a brand-new track (much faster on GPU with low CPU load), then loads from disk cache forever (**0 ms / 0% load**). Completely optional.
+            ### 3. Optional GPU AI Word Sync / Опционально: локальный ИИ на GPU
+            - Run `.\scripts\setup-ai.ps1` (Windows — installs DirectML GPU support; add `-CpuOnly` for CPU mode).
+            - Switch **GPU / Auto / CPU** in **Settings → Lyrics**. Aligned songs are cached permanently (`0 ms / 0%` on replay).
           files: artifacts/*.zip

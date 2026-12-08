@@ -55,12 +55,14 @@ export const TypewriterLyrics: React.FC<TypewriterLyricsProps> = ({
 
   const currentLine = activeIndex >= 0 ? lines[activeIndex] : null;
   const prevLine = activeIndex > 0 ? lines[activeIndex - 1] : null;
+  const nextLine = activeIndex >= 0 && activeIndex + 1 < lines.length ? lines[activeIndex + 1] : null;
 
   let typedText = '';
   let lineProgress = 0;
 
   if (currentLine) {
-    const lineDur = Math.max(250, currentLine.endMs - currentLine.timeMs);
+    const cappedLineEnd = nextLine ? Math.min(currentLine.endMs, nextLine.timeMs - 22) : currentLine.endMs;
+    const lineDur = Math.max(180, cappedLineEnd - currentLine.timeMs);
     lineProgress = Math.max(0, Math.min(1, (positionMs - currentLine.timeMs) / lineDur));
 
     if (wordMode === 'line' || !currentLine.words || currentLine.words.length === 0) {
@@ -68,13 +70,22 @@ export const TypewriterLyrics: React.FC<TypewriterLyricsProps> = ({
       typedText = wordMode === 'line' ? currentLine.text : currentLine.text.slice(0, chars);
     } else {
       const parts: string[] = [];
-      for (const w of currentLine.words) {
+      const words = currentLine.words;
+      for (let i = 0; i < words.length; i++) {
+        const w = words[i];
         if (positionMs < w.timeMs) break;
-        if (wordMode === 'word' || positionMs >= w.endMs) {
+        const isLast = i === words.length - 1;
+        const nextBoundary = !isLast
+          ? words[i + 1].timeMs
+          : nextLine
+            ? nextLine.timeMs - 32
+            : w.endMs;
+        const wEnd = isLast && nextLine ? Math.min(w.endMs, nextBoundary) : Math.min(w.endMs, Math.max(w.timeMs + 28, nextBoundary));
+        if (wordMode === 'word' || positionMs >= wEnd) {
           parts.push(w.text);
           continue;
         }
-        const wDur = Math.max(55, w.endMs - w.timeMs);
+        const wDur = Math.max(28, wEnd - w.timeMs);
         const p = Math.max(0, Math.min(1, (positionMs - w.timeMs) / wDur));
         const chars = Math.max(1, Math.ceil(w.text.length * p));
         parts.push(w.text.slice(0, chars));

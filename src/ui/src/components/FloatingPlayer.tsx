@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   Disc3,
@@ -15,9 +15,8 @@ import {
   Volume2,
 } from 'lucide-react';
 import type { LyricsStyle, MediaState, PlayerStyle, UiLanguage } from '../types/aura';
-import { formatDuration } from '../utils/lyricsSync';
-import { usePlaybackClock } from '../utils/usePlaybackClock';
-import { getLocale } from '../utils/i18n';
+import { computeLivePositionMs, formatDuration } from '../utils/lyricsSync';
+import { formatAppName, getLocale } from '../utils/i18n';
 
 interface FloatingPlayerProps {
   media: MediaState;
@@ -57,17 +56,119 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
   onChangeBuiltinVolume,
 }) => {
   const [showSessions, setShowSessions] = useState(false);
-  const positionMs = usePlaybackClock(media, paused);
+  const [scrubMs, setScrubMs] = useState<number | null>(null);
+  const [seekHover, setSeekHover] = useState(false);
+  const [optimisticSeek, setOptimisticSeek] = useState<{ posMs: number; setAt: number; until: number } | null>(null);
+  const fillRef = useRef<HTMLDivElement | null>(null);
+  const knobRef = useRef<HTMLDivElement | null>(null);
+  const elapsedRef = useRef<HTMLSpanElement | null>(null);
+  const lastSecRef = useRef<number>(-1);
   const t = getLocale(lang);
 
-  const progress =
-    media.durationMs > 0 ? Math.min(100, Math.max(0, (positionMs / media.durationMs) * 100)) : 0;
+  useEffect(() => {
+    setScrubMs(null);
+    setOptimisticSeek(null);
+    lastSecRef.current = -1;
+  }, [media.trackKey]);
 
-  const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!media.durationMs || (!media.canSeek && media.source !== 'builtin')) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    onControl('seek', ratio * media.durationMs);
+  // Auto-clear optimisticSeek once host confirms OR after 750ms timeout (works even when paused!)
+  useEffect(() => {
+    if (!optimisticSeek) return;
+    if (Math.abs(media.positionMs - optimisticSeek.posMs) < 1800 && media.lastUpdatedUnixMs >= optimisticSeek.setAt - 100) {
+      setOptimisticSeek(null);
+      return;
+    }
+    const rem = Math.max(40, optimisticSeek.until - Date.now());
+    const tid = window.setTimeout(() => setOptimisticSeek(null), rem);
+    return () => window.clearTimeout(tid);
+  }, [optimisticSeek, media.positionMs, media.lastUpdatedUnixMs]);
+
+  const canSeekNow = Boolean(media.hasMedia && media.durationMs > 0 && (media.canSeek || media.source === 'builtin' || media.source === 'browser'));
+
+  const computeShownPosMs = (nowUnix: number): number => {
+    if (scrubMs !== null) return scrubMs;
+    if (optimisticSeek && nowUnix < optimisticSeek.until) {
+      const rawRate = media.playbackRate ?? 1;
+      const rate = media.status === 'Playing' ? (rawRate > 0.2 ? rawRate : 1) : 0;
+      const moved = optimisticSeek.posMs + Math.max(0, nowUnix - optimisticSeek.setAt) * rate;
+      return media.durationMs > 0 ? Math.min(media.durationMs, moved) : moved;
+    }
+    return computeLivePositionMs(media, nowUnix);
+  };
+
+  // Drive progress bar fill (GPU scaleX), thumb knob, & MM:SS directly via DOM refs — ZERO 40Hz React re-renders!
+  useEffect(() => {
+    const paint = () => {
+      const pos = computeShownPosMs(Date.now());
+      const ratio = media.durationMs > 0 ? Math.min(1, Math.max(0, pos / media.durationMs)) : 0;
+      if (fillRef.current) {
+        fillRef.current.style.transform = `scaleX(${ratio.toFixed(5)})`;
+      }
+      if (knobRef.current) {
+        knobRef.current.style.left = `${(ratio * 100).toFixed(3)}%`;
+      }
+      const sec = Math.floor(Math.max(0, pos) / 1000);
+      if (elapsedRef.current && sec !== lastSecRef.current) {
+        lastSecRef.current = sec;
+        elapsedRef.current.textContent = formatDuration(sec * 1000);
+      }
+    };
+
+    paint();
+    if (paused || !media.hasMedia || media.status !== 'Playing' || scrubMs !== null) return;
+    const id = window.setInterval(paint, 110); // ~9 Hz silky progress bar with 0 React diffs!
+    return () => window.clearInterval(id);
+  }, [
+    media.hasMedia,
+    media.status,
+    media.trackKey,
+    media.positionMs,
+    media.durationMs,
+    media.playbackRate,
+    media.lastUpdatedUnixMs,
+    paused,
+    scrubMs,
+    optimisticSeek,
+    playerStyle,
+    seekHover,
+  ]);
+
+  const initialPosMs = computeShownPosMs(Date.now());
+  const initialRatio = media.durationMs > 0 ? Math.min(1, Math.max(0, initialPosMs / media.durationMs)) : 0;
+  const progress = initialRatio * 100;
+
+  const computeMsFromClientX = (barEl: HTMLDivElement, clientX: number): number => {
+    const rect = barEl.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
+    return ratio * media.durationMs;
+  };
+
+  const handleSeekMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !canSeekNow) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const barEl = e.currentTarget;
+    let latestMs = computeMsFromClientX(barEl, e.clientX);
+    setScrubMs(latestMs);
+
+    const onMove = (ev: MouseEvent) => {
+      latestMs = computeMsFromClientX(barEl, ev.clientX);
+      setScrubMs(latestMs);
+    };
+
+    const onUp = (ev: MouseEvent) => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      latestMs = computeMsFromClientX(barEl, ev.clientX);
+      setScrubMs(null);
+      const now = Date.now();
+      setOptimisticSeek({ posMs: latestMs, setAt: now, until: now + 800 });
+      onControl('seek', Math.round(latestMs));
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
   };
 
   // Ultra-slim horizontal bar variant
@@ -97,7 +198,7 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
           }}
         >
           {media.thumbnailDataUrl ? (
-            <img src={media.thumbnailDataUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+            <img src={media.thumbnailDataUrl} alt="" referrerPolicy="no-referrer" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
           ) : (
             <Disc3 size={22} color="rgba(255,255,255,0.7)" />
           )}
@@ -107,11 +208,49 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
           <div style={{ fontSize: 13.5, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {media.hasMedia ? media.title : t.waitingForTrack}
           </div>
-          <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.58)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginBottom: 5 }}>
-            {media.hasMedia ? `${media.artist || media.appName}` : t.startAnyPlayer}
+          <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.58)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginBottom: 2 }}>
+            {media.hasMedia ? `${media.artist || formatAppName(media.appName, lang)}` : t.startAnyPlayer}
           </div>
-          <div onClick={handleSeek} style={{ height: 4, borderRadius: 999, background: 'rgba(255,255,255,0.14)', cursor: 'pointer', overflow: 'hidden' }}>
-            <div style={{ width: `${progress}%`, height: '100%', background: accentHex, transition: 'width 100ms linear' }} />
+          <div
+            onMouseDown={handleSeekMouseDown}
+            onMouseEnter={() => setSeekHover(true)}
+            onMouseLeave={() => setSeekHover(false)}
+            style={{
+              padding: '6px 0',
+              cursor: canSeekNow ? 'pointer' : 'default',
+              touchAction: 'none',
+            }}
+          >
+            <div style={{ position: 'relative', height: seekHover || scrubMs !== null ? 5 : 4, borderRadius: 999, background: 'rgba(255,255,255,0.16)', transition: 'height 120ms ease', overflow: seekHover || scrubMs !== null ? 'visible' : 'hidden' }}>
+              <div
+                ref={fillRef}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  borderRadius: 999,
+                  background: accentHex,
+                  transformOrigin: '0 50%',
+                  transform: `scaleX(${initialRatio.toFixed(5)})`,
+                }}
+              />
+              {canSeekNow && (seekHover || scrubMs !== null) && (
+                <div
+                  ref={knobRef}
+                  style={{
+                    position: 'absolute',
+                    top: '50%',
+                    left: `${progress}%`,
+                    width: 10,
+                    height: 10,
+                    borderRadius: '50%',
+                    background: '#ffffff',
+                    transform: 'translate(-50%, -50%)',
+                    boxShadow: '0 1px 6px rgba(0,0,0,0.55)',
+                    pointerEvents: 'none',
+                  }}
+                />
+              )}
+            </div>
           </div>
         </div>
 
@@ -179,7 +318,7 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
                 background: media.status === 'Playing' ? '#34d399' : accentHex,
               }}
             />
-            <span>{media.source === 'builtin' ? t.builtinPlayer : media.appName || t.playerDefault}</span>
+            <span>{media.source === 'builtin' ? t.builtinPlayer : formatAppName(media.appName, lang) || t.playerDefault}</span>
             {media.sessions.length > 1 && <ChevronDown size={11} />}
           </button>
 
@@ -202,14 +341,14 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
               <button className="aura-btn" style={{ justifyContent: 'flex-start', border: 'none' }} onClick={() => { onSelectSession('auto'); setShowSessions(false); }}>
                 {t.autoActivePlayer}
               </button>
-              {media.sessions.map((s) => (
+              {media.sessions.map((s, si) => (
                 <button
-                  key={s.id}
+                  key={`${s.id}-${si}`}
                   className={`aura-btn ${s.isActive ? 'aura-btn-accent' : ''}`}
                   style={{ justifyContent: 'space-between', border: 'none' }}
                   onClick={() => { onSelectSession(s.id); setShowSessions(false); }}
                 >
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 130 }}>{s.appName}</span>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 130 }}>{formatAppName(s.appName, lang)}</span>
                   <span style={{ fontSize: 10, opacity: 0.7 }}>{s.status === 'Playing' ? '▶' : '❚❚'}</span>
                 </button>
               ))}
@@ -257,7 +396,7 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
             }}
           >
             {media.thumbnailDataUrl ? (
-              <img src={media.thumbnailDataUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+              <img src={media.thumbnailDataUrl} alt="" referrerPolicy="no-referrer" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
             ) : (
               <Disc3 size={52} color="rgba(255,255,255,0.6)" />
             )}
@@ -267,7 +406,7 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
               {media.hasMedia ? media.title : t.nothingPlaying}
             </div>
             <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {media.hasMedia ? media.artist || media.appName : t.startAnyPlayer}
+              {media.hasMedia ? media.artist || formatAppName(media.appName, lang) : t.startAnyPlayer}
             </div>
           </div>
         </>
@@ -287,7 +426,7 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
             }}
           >
             {media.thumbnailDataUrl ? (
-              <img src={media.thumbnailDataUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+              <img src={media.thumbnailDataUrl} alt="" referrerPolicy="no-referrer" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
             ) : (
               <Disc3 size={28} color="rgba(255,255,255,0.65)" />
             )}
@@ -297,36 +436,68 @@ export const FloatingPlayer: React.FC<FloatingPlayerProps> = ({
               {media.hasMedia ? media.title : t.nothingPlaying}
             </div>
             <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.6)', marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {media.hasMedia ? media.artist || media.appName : t.startAnyPlayer}
+              {media.hasMedia ? media.artist || formatAppName(media.appName, lang) : t.startAnyPlayer}
             </div>
           </div>
         </div>
       )}
 
-      {/* Progress Bar */}
+      {/* Draggable & Clickable Progress Bar (18px hit area) */}
       <div style={{ width: '100%' }}>
         <div
-          onClick={handleSeek}
+          onMouseDown={handleSeekMouseDown}
+          onMouseEnter={() => setSeekHover(true)}
+          onMouseLeave={() => setSeekHover(false)}
           style={{
-            height: 5,
-            borderRadius: 999,
-            background: 'rgba(255,255,255,0.14)',
-            cursor: media.canSeek || media.source === 'builtin' ? 'pointer' : 'default',
-            overflow: 'hidden',
+            padding: '6px 0',
+            cursor: canSeekNow ? 'pointer' : 'default',
+            touchAction: 'none',
+            userSelect: 'none',
           }}
         >
           <div
             style={{
-              width: `${progress}%`,
-              height: '100%',
+              position: 'relative',
+              height: seekHover || scrubMs !== null ? 6 : 5,
               borderRadius: 999,
-              background: `linear-gradient(90deg, ${accentHex}, #ffffff)`,
-              transition: 'width 100ms linear',
+              background: 'rgba(255,255,255,0.16)',
+              transition: 'height 120ms ease',
             }}
-          />
+          >
+            <div
+              ref={fillRef}
+              style={{
+                width: '100%',
+                height: '100%',
+                borderRadius: 999,
+                background: `linear-gradient(90deg, ${accentHex}, #ffffff)`,
+                transformOrigin: '0 50%',
+                transform: `scaleX(${initialRatio.toFixed(5)})`,
+              }}
+            />
+            {canSeekNow && (
+              <div
+                ref={knobRef}
+                style={{
+                  position: 'absolute',
+                  top: '50%',
+                  left: `${progress}%`,
+                  width: seekHover || scrubMs !== null ? 12 : 8,
+                  height: seekHover || scrubMs !== null ? 12 : 8,
+                  borderRadius: '50%',
+                  background: '#ffffff',
+                  transform: 'translate(-50%, -50%)',
+                  boxShadow: '0 1px 8px rgba(0,0,0,0.6)',
+                  opacity: seekHover || scrubMs !== null ? 1 : 0.72,
+                  transition: scrubMs !== null ? 'none' : 'width 120ms ease, height 120ms ease, opacity 120ms ease',
+                  pointerEvents: 'none',
+                }}
+              />
+            )}
+          </div>
         </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4, fontSize: 10, color: 'rgba(255,255,255,0.48)', fontVariantNumeric: 'tabular-nums' }}>
-          <span>{formatDuration(positionMs)}</span>
+        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 1, fontSize: 10, color: 'rgba(255,255,255,0.48)', fontVariantNumeric: 'tabular-nums' }}>
+          <span ref={elapsedRef}>{formatDuration(initialPosMs)}</span>
           <span>{formatDuration(media.durationMs)}</span>
         </div>
       </div>

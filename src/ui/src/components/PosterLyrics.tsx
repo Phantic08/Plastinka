@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
-import type { LyricsPayload, LyricsWordMode } from '../types/aura';
+import type { LyricsPayload, LyricsWordMode, UiLanguage } from '../types/aura';
+import { getLocale } from '../utils/i18n';
 import { findActiveLyricIndex } from '../utils/lyricsSync';
 import { LyricWords } from './LyricWords';
 
@@ -12,6 +13,7 @@ interface PosterLyricsProps {
   accentRgb: string;
   trackTitle: string;
   artist: string;
+  lang?: UiLanguage;
   canSeek: boolean;
   onSeek: (ms: number) => void;
 }
@@ -30,9 +32,11 @@ export const PosterLyrics: React.FC<PosterLyricsProps> = ({
   accentRgb,
   trackTitle,
   artist,
+  lang,
   canSeek,
   onSeek,
 }) => {
+  const t = getLocale(lang);
   const lines = lyrics?.synced ? lyrics.lines : [];
   const activeIndex = useMemo(() => findActiveLyricIndex(lines, positionMs), [lines, positionMs]);
 
@@ -58,7 +62,7 @@ export const PosterLyrics: React.FC<PosterLyricsProps> = ({
             marginBottom: 6,
           }}
         >
-          NOW SPINNING
+          {t.nowSpinning}
         </div>
         <div
           style={{
@@ -171,6 +175,7 @@ export const PosterLyrics: React.FC<PosterLyricsProps> = ({
               accentRgb={accentRgb}
               dimAlpha={0.26}
               glowStrength={1.05}
+              nextLineTimeMs={nextLine?.timeMs}
             />
           </div>
         ) : (

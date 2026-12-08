@@ -9,14 +9,12 @@ import {
   Music2,
   Palette,
   Pin,
-  Plus,
   RotateCcw,
-  Trash2,
   X,
 } from 'lucide-react';
 import type { AppConfig, LyricsStyle, MediaState, MonitorInfo, UiLanguage } from '../types/aura';
 import { BUILTIN_PRESETS } from '../utils/presets';
-import { getLocale, resolveLang } from '../utils/i18n';
+import { formatAppName, formatMonitorName, formatSessionStatus, getLocale, resolveLang } from '../utils/i18n';
 
 interface CustomizerDrawerProps {
   open: boolean;
@@ -32,9 +30,6 @@ interface CustomizerDrawerProps {
   onSetDesktopMode: (mode: 'wallpaper' | 'overlay') => void;
   onSetAutoStart: (enabled: boolean) => void;
   onPickBackground: () => void;
-  onPickLocalAudio: () => void;
-  onOpenSearch: () => void;
-  onUnpinTrack: (id: string) => void;
   onSelectSession: (sessionId: string) => void;
   onPinToDesktop: () => void;
 }
@@ -98,9 +93,6 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
   onSetDesktopMode,
   onSetAutoStart,
   onPickBackground,
-  onPickLocalAudio,
-  onOpenSearch,
-  onUnpinTrack,
   onSelectSession,
   onPinToDesktop,
 }) => {
@@ -111,7 +103,7 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
   const lang: UiLanguage = resolveLang(config.language);
   const t = getLocale(lang);
 
-  const lyricsOptions: LyricsStyle[] = ['kinetic', 'poster', 'scatter', 'typewriter', 'chat', 'karaoke', 'editorial', 'code', 'off'];
+  const lyricsOptions: LyricsStyle[] = ['kinetic', 'cursor', 'depth', 'poster', 'scatter', 'typewriter', 'chat', 'karaoke', 'editorial', 'code', 'off'];
 
   return (
     <div
@@ -195,28 +187,31 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
       <div className="aura-scroll" style={{ flex: 1, overflowY: 'auto', padding: 14, display: 'flex', flexDirection: 'column', gap: 14 }}>
         {tab === 'style' && (
           <>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-              {BUILTIN_PRESETS.map((p) => (
-                <button
-                  key={p.id}
-                  onClick={() => onApplyPreset(p.id)}
-                  style={{
-                    textAlign: 'left',
-                    borderRadius: 8,
-                    padding: 8,
-                    cursor: 'pointer',
-                    border: config.activePresetId === p.id ? '1px solid var(--accent)' : '1px solid rgba(255,255,255,0.075)',
-                    background: config.activePresetId === p.id ? '#1e212b' : '#16181f',
-                    color: '#eceef2',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 5,
-                  }}
-                >
-                  <div style={{ height: 18, borderRadius: 4, background: p.previewGradient }} />
-                  <div style={{ fontSize: 12, fontWeight: 600 }}>{t.presets[p.id]?.name ?? p.name}</div>
-                </button>
-              ))}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7 }}>
+              {BUILTIN_PRESETS.map((p) => {
+                const loc = t.presets[p.id];
+                const isActive = config.activePresetId === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    onClick={() => onApplyPreset(p.id)}
+                    className="pref-theme-card"
+                    data-active={isActive ? 'true' : 'false'}
+                  >
+                    <div className="pref-theme-swatch" style={{ background: p.previewGradient, height: 26 }}>
+                      {loc?.badge && <span className="pref-theme-pill">{loc.badge}</span>}
+                      {isActive && (
+                        <span className="pref-theme-check">
+                          <Check size={9} color="#ffffff" strokeWidth={3} />
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 11.5, fontWeight: 600, padding: '0 2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {loc?.name ?? p.name}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
 
             <div>
@@ -310,7 +305,6 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
               {lyricsOptions.map((k) => (
                 <button key={k} className={`pref-btn ${config.lyricsStyle === k ? 'pref-btn-active' : ''}`} onClick={() => onChangeConfig({ lyricsStyle: k })}>
                   <span>{t.lyricsStyles[k].name}</span>
-                  {k === 'scatter' && <span className="pref-tag">{t.expBadge}</span>}
                 </button>
               ))}
             </div>
@@ -329,6 +323,16 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
                 ))}
               </div>
             )}
+                {(config.lyricsStyle === 'cursor' || config.lyricsStyle === 'depth') && (
+                  <button
+                    className={`pref-btn ${config.lyricsFullScreen ? 'pref-btn-active' : ''}`}
+                    style={{ width: '100%', justifyContent: 'space-between', marginTop: 2 }}
+                    onClick={() => onChangeConfig({ lyricsFullScreen: !config.lyricsFullScreen })}
+                  >
+                    <span>{t.lyricsFullScreenTitle}</span>
+                    <span style={{ opacity: 0.8 }}>{config.lyricsFullScreen ? t.on : t.off}</span>
+                  </button>
+                )}
             <div className="pref-section-label">{t.widgetVisualizer}</div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
               {(
@@ -339,13 +343,18 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
                   ['orb', t.visOrb],
                   ['radial', t.visRadial],
                   ['bars', t.visBars],
+                  ['lily', t.visLily],
+                  ['lycoris', t.visLycoris],
                   ['off', t.visHide],
                 ] as const
-              ).map(([k, lbl]) => (
-                <button key={k} className={`pref-btn ${config.visualizerStyle === k ? 'pref-btn-active' : ''}`} onClick={() => onChangeConfig({ visualizerStyle: k })}>
+              ).map(([k, lbl]) => {
+                const isAct = config.visualizerStyle === k || (k === 'lycoris' && (config.visualizerStyle as string) === 'sakura');
+                return (
+                <button key={k} className={`pref-btn ${isAct ? 'pref-btn-active' : ''}`} onClick={() => onChangeConfig({ visualizerStyle: k })}>
                   {lbl}
                 </button>
-              ))}
+                );
+              })}
             </div>
             <SwitchRow label={t.widgetTrackDock} checked={config.showTrackDock} onToggle={() => onChangeConfig({ showTrackDock: !config.showTrackDock })} />
             <SwitchRow label={t.widgetPlayer} checked={config.showFloatingPlayer} onToggle={() => onChangeConfig({ showFloatingPlayer: !config.showFloatingPlayer })} />
@@ -360,32 +369,24 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
 
         {tab === 'tracks' && (
           <>
-            {media.sessions.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                <button className={`pref-btn ${config.selectedSessionId === 'auto' ? 'pref-btn-active' : ''}`} style={{ justifyContent: 'flex-start' }} onClick={() => onSelectSession('auto')}>
-                  {t.autoActivePlayer}
-                </button>
-                {media.sessions.map((s) => (
-                  <button key={s.id} className={`pref-btn ${s.isActive && config.selectedSessionId !== 'auto' ? 'pref-btn-active' : ''}`} style={{ justifyContent: 'space-between' }} onClick={() => onSelectSession(s.id)}>
-                    <span>{s.appName}</span>
-                    <span style={{ fontSize: 10.5, opacity: 0.65 }}>{s.status}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-            <div style={{ display: 'flex', gap: 6 }}>
-              <button className="pref-btn pref-btn-active" style={{ flex: 1 }} onClick={onOpenSearch}><Plus size={12} /> {t.searchMusic}</button>
-              <button className="pref-btn" onClick={onPickLocalAudio}><FolderOpen size={12} /> {t.addMp3}</button>
-            </div>
-            {config.pinnedTracks.map((tr) => (
-              <div key={tr.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '7px 9px', borderRadius: 8, background: '#17191f' }}>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 12, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tr.title}</div>
-                  <div style={{ fontSize: 10.5, color: '#7c828f' }}>{tr.artist}</div>
+            <div className="pref-section-label">{t.audioSource}</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <button className={`pref-btn ${config.selectedSessionId === 'auto' ? 'pref-btn-active' : ''}`} style={{ justifyContent: 'flex-start' }} onClick={() => onSelectSession('auto')}>
+                {t.autoActivePlayer}
+              </button>
+              {media.sessions.length === 0 ? (
+                <div style={{ fontSize: 11.5, color: '#7c828f', lineHeight: 1.45, padding: '8px 4px' }}>
+                  {t.noActivePlayersHint}
                 </div>
-                <button className="pref-btn-ghost" style={{ padding: 4 }} onClick={() => onUnpinTrack(tr.id)}><Trash2 size={12} /></button>
-              </div>
-            ))}
+              ) : (
+                media.sessions.map((s) => (
+                  <button key={s.id} className={`pref-btn ${s.isActive && config.selectedSessionId !== 'auto' ? 'pref-btn-active' : ''}`} style={{ justifyContent: 'space-between' }} onClick={() => onSelectSession(s.id)}>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{formatAppName(s.appName, lang)}</span>
+                    <span style={{ fontSize: 10.5, opacity: 0.65, flexShrink: 0 }}>{formatSessionStatus(s.status, lang)}</span>
+                  </button>
+                ))
+              )}
+            </div>
           </>
         )}
 
@@ -400,7 +401,7 @@ export const CustomizerDrawer: React.FC<CustomizerDrawerProps> = ({
               </button>
               {monitors.map((m) => (
                 <button key={m.id} className={`pref-btn ${config.monitorMode === 'single' && config.selectedMonitorId === m.id ? 'pref-btn-active' : ''}`} style={{ justifyContent: 'space-between' }} onClick={() => onSetMonitors('single', m.id)}>
-                  <span>{m.name}</span><span style={{ color: '#7c828f' }}>{m.width}×{m.height}</span>
+                  <span>{formatMonitorName(m, lang)}</span><span style={{ color: '#7c828f' }}>{m.width}×{m.height}</span>
                 </button>
               ))}
             </div>

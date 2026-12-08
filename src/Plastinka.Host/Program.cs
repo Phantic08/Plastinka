@@ -64,8 +64,13 @@ internal static class Program
         using var mutex = new Mutex(true, "Plastinka_SingleInstance_Mutex_v1", out bool createdNew);
         if (!createdNew)
         {
+            if (TryActivateRunningInstance())
+                return;
+
             MessageBox.Show(
-                "Plastinka уже запущена в трее. Нажми по иконке в трее или Ctrl+Shift+A, чтобы открыть настройки.",
+                IsEnglishLocale()
+                    ? "Plastinka is already running but did not respond. Click the tray icon (Ctrl+Shift+A) or end Plastinka.exe in Task Manager."
+                    : "Plastinka уже запущена, но не ответила. Нажми по иконке в трее (Ctrl+Shift+A) или закрой процесс Plastinka.exe в диспетчере задач.",
                 "Plastinka",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
@@ -89,14 +94,55 @@ internal static class Program
         if (devUrl is null && (string.IsNullOrEmpty(uiDistPath) || !Directory.Exists(uiDistPath)))
         {
             MessageBox.Show(
-                "Не найдены файлы интерфейса. Пересоберите проект скриптом scripts\\build.ps1.",
-                "Живые обои",
+                IsEnglishLocale()
+                    ? "UI bundle files were not found. Rebuild the project with scripts\\build.ps1."
+                    : "Не найдены файлы интерфейса. Пересобери проект скриптом scripts\\build.ps1.",
+                "Plastinka",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);
             return;
         }
 
         Application.Run(new TrayApplicationContext(uiDistPath, devUrl));
+    }
+
+    private static bool IsEnglishLocale()
+    {
+        try
+        {
+            if (File.Exists(Services.AppPaths.ConfigPath))
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Services.AppPaths.ConfigPath));
+                if (doc.RootElement.TryGetProperty("language", out var lp))
+                    return string.Equals(lp.GetString(), "en", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        catch { }
+        return !System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName
+            .Equals("ru", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TryActivateRunningInstance()
+    {
+        try
+        {
+            using var ev = EventWaitHandle.OpenExisting(TrayApplicationContext.ShowSettingsEventName);
+            ev.Set();
+            return true;
+        }
+        catch { }
+
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(900) };
+            using var resp = http.PostAsync(
+                $"http://127.0.0.1:{Plastinka.Host.Services.LocalAudioProxyServer.PreferredPort}/api/show-settings",
+                null).GetAwaiter().GetResult();
+            if (resp.IsSuccessStatusCode) return true;
+        }
+        catch { }
+
+        return false;
     }
 
     /// <summary>

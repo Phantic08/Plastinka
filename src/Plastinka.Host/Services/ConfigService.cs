@@ -3,7 +3,7 @@ using Plastinka.Host.Models;
 
 namespace Plastinka.Host.Services;
 
-public sealed class ConfigService
+public sealed class ConfigService : IDisposable
 {
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -14,6 +14,9 @@ public sealed class ConfigService
     private readonly string _configDir;
     private readonly string _configPath;
     private readonly object _gate = new();
+    private readonly System.Threading.Timer _saveTimer;
+    private bool _dirty;
+    private bool _disposed;
 
     public AppConfig Current { get; private set; }
     public string DataDirectory => _configDir;
@@ -23,6 +26,7 @@ public sealed class ConfigService
         _configDir = AppPaths.DataDir;
         Directory.CreateDirectory(_configDir);
         _configPath = AppPaths.ConfigPath;
+        _saveTimer = new System.Threading.Timer(_ => FlushPendingSave(), null, Timeout.Infinite, Timeout.Infinite);
         Current = Load();
     }
 
@@ -60,13 +64,62 @@ public sealed class ConfigService
         {
             if (updated is not null)
                 Current = updated;
-
-            try
+            _dirty = false;
+            if (!_disposed)
             {
-                var json = JsonSerializer.Serialize(Current, JsonOpts);
-                File.WriteAllText(_configPath, json);
+                try { _saveTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
             }
-            catch { }
+            WriteCurrentLocked();
+        }
+    }
+
+    public void SaveDebounced(AppConfig? updated = null, int delayMs = 320)
+    {
+        lock (_gate)
+        {
+            if (updated is not null)
+                Current = updated;
+            _dirty = true;
+            if (!_disposed)
+            {
+                try { _saveTimer.Change(Math.Max(50, delayMs), Timeout.Infinite); } catch { }
+            }
+        }
+    }
+
+    public void FlushPendingSave()
+    {
+        lock (_gate)
+        {
+            if (!_dirty) return;
+            _dirty = false;
+            WriteCurrentLocked();
+        }
+    }
+
+    private void WriteCurrentLocked()
+    {
+        try
+        {
+            var json = JsonSerializer.Serialize(Current, JsonOpts);
+            File.WriteAllText(_configPath, json);
+        }
+        catch { }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            try { _saveTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+            if (_dirty)
+            {
+                _dirty = false;
+                WriteCurrentLocked();
+            }
+            try { _saveTimer.Dispose(); } catch { }
         }
     }
 
@@ -83,7 +136,7 @@ public sealed class ConfigService
             var query = string.IsNullOrWhiteSpace(artist) ? title : $"{artist} {title}";
             var lowerApp = appName.ToLowerInvariant();
             var source = lowerApp.Contains("spotify") ? "spotify"
-                : lowerApp.Contains("yandex") ? "yandex"
+                : lowerApp.Contains("yandex") || lowerApp.Contains("яндекс") ? "yandex"
                 : "ytmusic";
 
             var encodedQuery = Uri.EscapeDataString(query);
@@ -111,7 +164,7 @@ public sealed class ConfigService
             if (Current.RecentTracks.Count > 24)
                 Current.RecentTracks.RemoveRange(24, Current.RecentTracks.Count - 24);
 
-            Save();
+            SaveDebounced(delayMs: 450);
         }
     }
 }

@@ -255,29 +255,42 @@ public sealed class TrackLauncherService
         catch { }
     }
 
-    public async Task<WeatherDto?> FetchWeatherAsync(string city)
+    public async Task<WeatherDto?> FetchWeatherAsync(string city, string language = "ru")
     {
         try
         {
+            var isEn = string.Equals(language, "en", StringComparison.OrdinalIgnoreCase);
             var query = string.IsNullOrWhiteSpace(city) || city.Equals("auto", StringComparison.OrdinalIgnoreCase)
                 ? ""
                 : Uri.EscapeDataString(city.Trim());
 
-            var url = $"https://wttr.in/{query}?format=j1";
+            var url = isEn
+                ? $"https://wttr.in/{query}?format=j1"
+                : $"https://wttr.in/{query}?format=j1&lang=ru";
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.UserAgent.ParseAdd("Plastinka/1.0");
+            req.Headers.UserAgent.ParseAdd("Plastinka/1.4");
             using var resp = await Http.SendAsync(req);
             if (!resp.IsSuccessStatusCode) return null;
 
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
             var cur = doc.RootElement.GetProperty("current_condition")[0];
             var tempC = int.TryParse(cur.GetProperty("temp_C").GetString(), out var t) ? t : 20;
-            var desc = cur.GetProperty("weatherDesc")[0].GetProperty("value").GetString() ?? "Clear";
+            var enDesc = cur.GetProperty("weatherDesc")[0].GetProperty("value").GetString() ?? "Clear";
+            var desc = enDesc;
+            if (!isEn && cur.TryGetProperty("lang_ru", out var ruArr) && ruArr.GetArrayLength() > 0)
+            {
+                var ruVal = ruArr[0].GetProperty("value").GetString();
+                if (!string.IsNullOrWhiteSpace(ruVal)) desc = ruVal.Trim();
+            }
+            else if (!isEn && enDesc.Equals("Clear", StringComparison.OrdinalIgnoreCase))
+            {
+                desc = "Ясно";
+            }
             var area = doc.RootElement.TryGetProperty("nearest_area", out var areas) && areas.GetArrayLength() > 0
                 ? areas[0].GetProperty("areaName")[0].GetProperty("value").GetString() ?? ""
                 : "";
 
-            var lower = desc.ToLowerInvariant();
+            var lower = enDesc.ToLowerInvariant();
             var icon = lower.Contains("rain") || lower.Contains("drizzle") ? "rain"
                 : lower.Contains("snow") ? "snow"
                 : lower.Contains("storm") || lower.Contains("thunder") ? "storm"
@@ -286,7 +299,7 @@ public sealed class TrackLauncherService
 
             return new WeatherDto
             {
-                City = string.IsNullOrWhiteSpace(area) ? "Local" : area,
+                City = string.IsNullOrWhiteSpace(area) ? (isEn ? "Local" : "Рядом") : area,
                 TempC = tempC,
                 Condition = desc,
                 Icon = icon

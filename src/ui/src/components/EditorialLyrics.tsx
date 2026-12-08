@@ -1,6 +1,6 @@
 import React from 'react';
 import type { LyricsPayload, LyricsWordMode } from '../types/aura';
-import { findActiveLyricIndex } from '../utils/lyricsSync';
+import { findActiveLyricIndex, getInstrumentalBreakState } from '../utils/lyricsSync';
 import { LyricWords } from './LyricWords';
 
 interface EditorialLyricsProps {
@@ -42,15 +42,10 @@ export const EditorialLyrics: React.FC<EditorialLyricsProps> = ({
         ? lines[0]
         : null;
 
-  const isBeforeIntro = isSynced && activeIdx < 0 && lines.length > 0;
   const isEditorialBreak =
     isSynced &&
-    (isBeforeIntro ||
-      (currentLine !== null &&
-        nextLine !== null &&
-        nextLine.timeMs - currentLine.endMs >= 3200 &&
-        positionMs > currentLine.endMs + 450) ||
-      (currentLine !== null && nextLine === null && positionMs > currentLine.endMs + 1400));
+    ((activeIdx < 0 && lines.length > 0) ||
+      getInstrumentalBreakState(lines, activeIdx, positionMs).isBreak);
 
   return (
     <div
@@ -137,6 +132,7 @@ export const EditorialLyrics: React.FC<EditorialLyricsProps> = ({
                 accentRgb={accentRgb}
                 dimAlpha={0.28}
                 glowStrength={0.78}
+                nextLineTimeMs={nextLine?.timeMs}
               />
             </div>
             {nextLine && (

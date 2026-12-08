@@ -1,6 +1,8 @@
 import React, { useEffect, useRef } from 'react';
-import type { AudioSpectrum, VisualizerStyle } from '../types/aura';
+import type { AudioSpectrum, UiLanguage, VisualizerStyle } from '../types/aura';
 import { hexToRgbString } from '../utils/colorExtract';
+import { getLocale } from '../utils/i18n';
+import { LilyVisualizerCanvas } from './LilyVisualizerCanvas';
 
 interface VinylStageProps {
   styleMode: VisualizerStyle;
@@ -14,6 +16,7 @@ interface VinylStageProps {
   trackTitle: string;
   artist: string;
   isPlaying: boolean;
+  lang?: UiLanguage;
   spectrumRef: React.MutableRefObject<AudioSpectrum>;
   audioWakeRef: React.MutableRefObject<Set<() => void>>;
   paused: boolean;
@@ -45,6 +48,7 @@ export const VinylStage: React.FC<VinylStageProps> = ({
   trackTitle,
   artist,
   isPlaying,
+  lang,
   spectrumRef,
   audioWakeRef,
   paused,
@@ -54,7 +58,8 @@ export const VinylStage: React.FC<VinylStageProps> = ({
   const pulseWrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (styleMode === 'off' || paused) return;
+    const isFlower = styleMode === 'lily' || styleMode === 'lycoris' || (styleMode as string) === 'sakura';
+    if (styleMode === 'off' || isFlower || paused) return;
     const canvas = ringCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -70,18 +75,44 @@ export const VinylStage: React.FC<VinylStageProps> = ({
     canvas.height = height;
 
     let rafId = 0;
+    let timerId = 0;
     let running = false;
+    let disposed = false;
     let lastDrawMs = 0;
     let smoothBeat = 0;
     let smoothBass = 0;
     let orbPhase = 0;
     const smoothBars = new Float32Array(48);
-    const frameInterval = ecoFps ? 32 : 0;
+    const orbX = new Float32Array(48);
+    const orbY = new Float32Array(48);
+    const frameInterval = ecoFps ? 36 : 0;
+
+    // 2 reusable vertical gradients for bars mode (replaces 40 createLinearGradient calls/frame!)
+    const baseYBars = height - 22;
+    const barGradNormal = ctx.createLinearGradient(0, 8, 0, baseYBars);
+    barGradNormal.addColorStop(0, `rgba(${accentRgb}, 0.98)`);
+    barGradNormal.addColorStop(1, `rgba(${accentRgb}, 0.34)`);
+    const barGradHot = ctx.createLinearGradient(0, 8, 0, baseYBars);
+    barGradHot.addColorStop(0, '#ffffff');
+    barGradHot.addColorStop(0.35, `rgba(${accentRgb}, 0.96)`);
+    barGradHot.addColorStop(1, `rgba(${accentRgb}, 0.36)`);
+
+    const scheduleNext = () => {
+      if (disposed) return;
+      if (frameInterval > 0) {
+        timerId = window.setTimeout(() => {
+          if (!disposed) rafId = requestAnimationFrame(drawFrame);
+        }, frameInterval - 8);
+      } else {
+        rafId = requestAnimationFrame(drawFrame);
+      }
+    };
 
     const drawFrame = (now: number) => {
       rafId = 0;
-      if (now - lastDrawMs < frameInterval) {
-        rafId = requestAnimationFrame(drawFrame);
+      if (disposed) return;
+      if (now - lastDrawMs < frameInterval - 2) {
+        scheduleNext();
         return;
       }
       lastDrawMs = now;
@@ -123,10 +154,7 @@ export const VinylStage: React.FC<VinylStageProps> = ({
           const x = i * (barW + gap);
           const r = Math.min(barW * 0.5, 4);
 
-          const grad = ctx.createLinearGradient(0, baseY - h, 0, baseY);
-          grad.addColorStop(0, smoothBars[i] > 0.58 ? '#ffffff' : `rgba(${accentRgb}, 0.96)`);
-          grad.addColorStop(1, `rgba(${accentRgb}, 0.36)`);
-          ctx.fillStyle = grad;
+          ctx.fillStyle = smoothBars[i] > 0.58 ? barGradHot : barGradNormal;
           ctx.beginPath();
           ctx.roundRect(x, baseY - h, barW, h, r);
           ctx.fill();
@@ -180,7 +208,6 @@ export const VinylStage: React.FC<VinylStageProps> = ({
         }
 
         const drawOrganicRing = (baseR: number, ampMul: number, phaseOff: number, fillA: number, strokeA: number, lw: number) => {
-          const pts: [number, number][] = new Array(N);
           for (let i = 0; i < N; i++) {
             const a = (i / N) * Math.PI * 2;
             const organic =
@@ -188,16 +215,17 @@ export const VinylStage: React.FC<VinylStageProps> = ({
               Math.cos(a * 5 - orbPhase * 1.35 + phaseOff) * 3.5;
             const audioPush = smoothBars[i] * 34 * ampMul + smoothBeat * 14 * ampMul;
             const r = baseR + organic * (0.65 + smoothBass * 0.85) + audioPush;
-            pts[i] = [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+            orbX[i] = cx + Math.cos(a) * r;
+            orbY[i] = cy + Math.sin(a) * r;
           }
 
           ctx.beginPath();
-          const mx0 = (pts[N - 1][0] + pts[0][0]) * 0.5;
-          const my0 = (pts[N - 1][1] + pts[0][1]) * 0.5;
+          const mx0 = (orbX[N - 1] + orbX[0]) * 0.5;
+          const my0 = (orbY[N - 1] + orbY[0]) * 0.5;
           ctx.moveTo(mx0, my0);
           for (let i = 0; i < N; i++) {
-            const next = pts[(i + 1) % N];
-            ctx.quadraticCurveTo(pts[i][0], pts[i][1], (pts[i][0] + next[0]) * 0.5, (pts[i][1] + next[1]) * 0.5);
+            const ni = (i + 1) % N;
+            ctx.quadraticCurveTo(orbX[i], orbY[i], (orbX[i] + orbX[ni]) * 0.5, (orbY[i] + orbY[ni]) * 0.5);
           }
           ctx.closePath();
 
@@ -205,10 +233,12 @@ export const VinylStage: React.FC<VinylStageProps> = ({
             ctx.fillStyle = `rgba(${accentRgb}, ${fillA.toFixed(3)})`;
             ctx.fill();
           }
+          // Translucent wide outer halo stroke replaces expensive Canvas 2D shadowBlur=16!
+          ctx.strokeStyle = `rgba(${accentRgb}, ${(strokeA * 0.24).toFixed(3)})`;
+          ctx.lineWidth = lw * 4.5;
+          ctx.stroke();
           ctx.strokeStyle = `rgba(${accentRgb}, ${strokeA.toFixed(3)})`;
           ctx.lineWidth = lw;
-          ctx.shadowColor = `rgba(${accentRgb}, 0.85)`;
-          ctx.shadowBlur = 16;
           ctx.stroke();
         };
 
@@ -217,7 +247,7 @@ export const VinylStage: React.FC<VinylStageProps> = ({
         drawOrganicRing(120, 0.85, 2.1, 0.14 + smoothBass * 0.09, 0.68 + smoothBeat * 0.25, 2.2);
         drawOrganicRing(106, 0.55, 4.2, 0.08, 0.92, 1.4);
         ctx.restore();
-        anyEnergy = true;
+        if (!spec.isSilent) anyEnergy = true;
       } else {
         // Circular equalizer ticks for `vinyl`, `cd`, and `radial`
         const cx = width / 2;
@@ -257,14 +287,14 @@ export const VinylStage: React.FC<VinylStageProps> = ({
       }
 
       if (anyEnergy || !spec.isSilent) {
-        rafId = requestAnimationFrame(drawFrame);
+        scheduleNext();
       } else {
         running = false;
       }
     };
 
     const wake = () => {
-      if (!running) {
+      if (!running && !disposed) {
         running = true;
         rafId = requestAnimationFrame(drawFrame);
       }
@@ -274,17 +304,52 @@ export const VinylStage: React.FC<VinylStageProps> = ({
     audioWakeRef.current.add(wake);
 
     return () => {
+      disposed = true;
       audioWakeRef.current.delete(wake);
       if (rafId) cancelAnimationFrame(rafId);
+      if (timerId) window.clearTimeout(timerId);
       running = false;
     };
   }, [styleMode, sensitivity, ecoFps, accentRgb, spectrumRef, audioWakeRef, paused]);
 
   if (styleMode === 'off') return null;
 
+  const t = getLocale(lang);
+  const toggleHint = isPlaying ? t.clickToPause : t.clickToPlay;
+
+  // 0. 3D WebGL Botanical Sculptures: Sacred Lotus ('lily') & Glowing Spider Lily ('lycoris', + legacy 'sakura' alias)
+  const isLycoris = styleMode === 'lycoris' || (styleMode as string) === 'sakura';
+  if (styleMode === 'lily' || isLycoris) {
+    return (
+      <div
+        onClick={onTogglePlay}
+        title={isPlaying ? t.pause : t.resume}
+        style={{
+          cursor: 'pointer',
+          position: 'relative',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          userSelect: 'none',
+        }}
+      >
+        <LilyVisualizerCanvas
+          variant={isLycoris ? 'lycoris' : 'lotus'}
+          sensitivity={sensitivity}
+          ecoFps={ecoFps}
+          accentHex={accentHex}
+          isPlaying={isPlaying}
+          spectrumRef={spectrumRef}
+          audioWakeRef={audioWakeRef}
+          paused={paused}
+        />
+      </div>
+    );
+  }
+
   const labelRgb = hexToRgbString(vinylLabelHex);
-  const shortTitle = (trackTitle || 'НЕТ ТРЕКА').slice(0, 17).toUpperCase();
-  const shortArtist = (artist || 'Ожидание музыки').slice(0, 22);
+  const shortTitle = (trackTitle || t.noTrackUpper).slice(0, 17).toUpperCase();
+  const shortArtist = (artist || t.waitingForTrack).slice(0, 22);
   const spinRunning = isPlaying && !paused;
 
   // 1. Sleek Rounded Bars
@@ -329,7 +394,7 @@ export const VinylStage: React.FC<VinylStageProps> = ({
       <div
         ref={pulseWrapRef}
         onClick={onTogglePlay}
-        title={isPlaying ? 'Нажми — пауза' : 'Нажми — воспроизвести'}
+        title={toggleHint}
         style={{
           position: 'relative',
           width: 396,
@@ -493,7 +558,7 @@ export const VinylStage: React.FC<VinylStageProps> = ({
         <div
           ref={pulseWrapRef}
           onClick={onTogglePlay}
-          title={isPlaying ? 'Нажми — пауза' : 'Нажми — воспроизвести'}
+          title={toggleHint}
           style={{
             width: 196,
             height: 196,
@@ -511,6 +576,7 @@ export const VinylStage: React.FC<VinylStageProps> = ({
             <img
               src={coverUrl}
               alt=""
+              referrerPolicy="no-referrer"
               style={{
                 width: '100%',
                 height: '100%',
@@ -574,7 +640,7 @@ export const VinylStage: React.FC<VinylStageProps> = ({
         <div
           ref={pulseWrapRef}
           onClick={onTogglePlay}
-          title={isPlaying ? 'Нажми — пауза' : 'Нажми — воспроизвести'}
+          title={toggleHint}
           style={{
             width: 242,
             height: 242,
@@ -591,7 +657,7 @@ export const VinylStage: React.FC<VinylStageProps> = ({
           }}
         >
           {coverUrl ? (
-            <img src={coverUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+            <img src={coverUrl} alt="" referrerPolicy="no-referrer" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
           ) : (
             <div style={{ textAlign: 'center', padding: 18 }}>
               <div style={{ fontSize: 34, color: '#fff', textShadow: `0 0 18px rgba(${accentRgb}, 0.9)` }}>♪</div>
@@ -651,7 +717,7 @@ export const VinylStage: React.FC<VinylStageProps> = ({
         <div
           ref={pulseWrapRef}
           onClick={onTogglePlay}
-          title={isPlaying ? 'Нажми — пауза' : 'Нажми — воспроизвести'}
+          title={toggleHint}
           style={{
             position: 'relative',
             width: 304,
@@ -694,6 +760,7 @@ export const VinylStage: React.FC<VinylStageProps> = ({
               <img
                 src={coverUrl}
                 alt=""
+                referrerPolicy="no-referrer"
                 style={{
                   position: 'absolute',
                   inset: 0,
@@ -800,7 +867,7 @@ export const VinylStage: React.FC<VinylStageProps> = ({
       <div
         ref={pulseWrapRef}
         onClick={onTogglePlay}
-        title={isPlaying ? 'Нажми — пауза' : 'Нажми — воспроизвести'}
+        title={toggleHint}
         style={{
           position: 'absolute',
           left: 51,

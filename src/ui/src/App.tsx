@@ -34,7 +34,7 @@ import { CustomizerDrawer } from './components/CustomizerDrawer';
 import { SpotlightSearch } from './components/SpotlightSearch';
 
 const EMPTY_SPECTRUM: AudioSpectrum = {
-  bands: new Array(32).fill(0),
+  bands: new Array(24).fill(0),
   bass: 0,
   beat: 0,
   mid: 0,
@@ -56,9 +56,9 @@ export const App: React.FC = () => {
   const [viewport, setViewport] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
 
   const [media, setMedia] = useState<MediaState>(EMPTY_MEDIA);
+  const mediaRef = useRef<MediaState>(media);
+  mediaRef.current = media;
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
-  const [lyricsLoading, setLyricsLoading] = useState(false);
-  const [lyricsAligning, setLyricsAligning] = useState(false);
   const [weather, setWeather] = useState<WeatherInfo | null>(null);
   const [systemStats, setSystemStats] = useState<SystemStats | null>(null);
 
@@ -73,7 +73,7 @@ export const App: React.FC = () => {
   const [customBgUrl, setCustomBgUrl] = useState('');
   const [paused, setPaused] = useState(false);
   const [loadingTrackId, setLoadingTrackId] = useState<string | null>(null);
-  const [extractedAccent, setExtractedAccent] = useState<{ primary: string; secondary: string; glowRgb: string } | null>(null);
+  const [extractedAccent, setExtractedAccent] = useState<{ primary: string; secondary: string } | null>(null);
 
   const spectrumRef = useRef<AudioSpectrum>(EMPTY_SPECTRUM);
   const audioWakeRef = useRef<Set<() => void>>(new Set());
@@ -120,9 +120,9 @@ export const App: React.FC = () => {
     const root = document.documentElement;
     root.style.setProperty('--accent', activeAccentHex);
     root.style.setProperty('--accent-rgb', activeAccentRgb);
-    root.style.setProperty('--accent-secondary', activeSecondaryHex);
     root.style.setProperty('--glass-opacity', String(config.glassOpacity));
-  }, [activeAccentHex, activeAccentRgb, activeSecondaryHex, config.glassOpacity]);
+    root.lang = resolveLang(config.language);
+  }, [activeAccentHex, activeAccentRgb, config.glassOpacity, config.language]);
 
   useEffect(() => {
     let alive = true;
@@ -154,7 +154,7 @@ export const App: React.FC = () => {
       hasMedia: true,
       source: 'builtin',
       sessionId: 'plastinka-builtin',
-      appName: 'Встроенный плеер',
+      appName: 'Built-in player',
       rawTitle: track.title,
       title: track.title,
       artist: track.artist,
@@ -170,6 +170,7 @@ export const App: React.FC = () => {
       repeatMode: audio.loop ? 'Track' : 'None',
       sessions: [],
     };
+    mediaRef.current = dto;
     setMedia((prev) => ({ ...dto, sessions: prev.sessions }));
     if (isWebViewHost()) hostApi.builtinMediaUpdate(dto);
   }, []);
@@ -186,7 +187,10 @@ export const App: React.FC = () => {
           if (data.safeArea) setSafeArea(data.safeArea);
           setMonitorIndex(data.currentMonitorIndex ?? 0);
           setIsPrimaryAudioHost(Boolean(data.isPrimaryAudioHost));
-          if (data.media) setMedia(data.media);
+          if (data.media) {
+            mediaRef.current = data.media;
+            setMedia(data.media);
+          }
           if (data.lyrics) setLyrics(data.lyrics);
           if (data.weather) setWeather(data.weather);
           if (data.systemStats) setSystemStats(data.systemStats);
@@ -218,35 +222,33 @@ export const App: React.FC = () => {
           break;
         case 'media': {
           const nextM = payload as MediaState;
+          mediaRef.current = nextM;
           setMedia(nextM);
           setLoadingTrackId(null);
           // Only drop stale lyrics from a DIFFERENT song — never wipe freshly arrived lyrics for nextM.trackKey!
           setLyrics((prev) => (prev && nextM.trackKey && prev.trackKey && prev.trackKey !== nextM.trackKey ? null : prev));
           break;
         }
-        case 'spectrum':
-          spectrumRef.current = payload as AudioSpectrum;
-          audioWakeRef.current.forEach((fn) => fn());
-          break;
         case 'lyricsLoading': {
           const loadingKey = (payload as { trackKey?: string })?.trackKey ?? '';
+          const curKey = mediaRef.current.trackKey;
+          if (curKey && loadingKey && loadingKey !== curKey) break;
           // Never wipe already-loaded lyrics if they already match this exact trackKey!
           setLyrics((prev) => (prev && loadingKey && prev.trackKey === loadingKey ? prev : null));
-          setLyricsLoading(true);
-          setLyricsAligning(false);
           break;
         }
-        case 'lyricsAligning':
-          setLyricsAligning(Boolean((payload as { aligning?: boolean })?.aligning));
+        case 'lyrics': {
+          const lyr = payload as LyricsPayload;
+          const curKey = mediaRef.current.trackKey;
+          if (curKey && lyr.trackKey && lyr.trackKey !== curKey) break;
+          setLyrics(lyr);
           break;
-        case 'lyrics':
-          setLyricsLoading(false);
-          setLyrics(payload as LyricsPayload);
-          break;
+        }
         case 'weather':
           setWeather(payload as WeatherInfo);
           break;
         case 'systemStats':
+          if (!configRef.current.showSystemStats) break;
           setSystemStats(payload as SystemStats);
           break;
         case 'editMode': {
@@ -366,6 +368,7 @@ export const App: React.FC = () => {
     updateConfig({
       ...preset.patch,
       widgetPositions: {},
+      widgetSettings: {},
       ...(shouldBackup ? { autoSavedUserPreset: extractPresetSnapshot(config) } : {}),
     });
   };
@@ -423,7 +426,7 @@ export const App: React.FC = () => {
   const t = getLocale(lang);
 
   const handleCycleLyrics = () => {
-    const order: LyricsStyle[] = ['editorial', 'kinetic', 'karaoke', 'chat', 'code', 'poster', 'typewriter', 'scatter', 'off'];
+    const order: LyricsStyle[] = ['editorial', 'kinetic', 'cursor', 'depth', 'karaoke', 'chat', 'code', 'poster', 'typewriter', 'scatter', 'off'];
     const next = order[(order.indexOf(config.lyricsStyle) + 1) % order.length];
     updateConfig({ lyricsStyle: next });
   };
@@ -431,25 +434,16 @@ export const App: React.FC = () => {
   const activeTrackPersonalOffsetMs = media.trackKey ? (config.trackOffsetsMs?.[media.trackKey] ?? 0) : 0;
   const activeTrackOffsetMs = activeTrackPersonalOffsetMs + (config.lyricsOffsetMs || 0);
 
-  const handleNudgeLyricsOffset = (deltaMs: number) => {
-    if (media.trackKey) {
-      const cur = config.trackOffsetsMs?.[media.trackKey] ?? 0;
-      const next = Math.max(-25000, Math.min(25000, cur + deltaMs));
-      updateConfig({
-        trackOffsetsMs: {
-          ...(config.trackOffsetsMs ?? {}),
-          [media.trackKey]: next,
-        },
-      });
-    } else {
-      updateConfig({ lyricsOffsetMs: (config.lyricsOffsetMs || 0) + deltaMs });
-    }
-  };
-
   const isPinnedCurrent = useMemo(
     () => media.hasMedia && config.pinnedTracks.some((t) => t.title.toLowerCase() === media.title.toLowerCase()),
     [media.hasMedia, media.title, config.pinnedTracks]
   );
+
+  const isSecondarySurface = useMemo(
+    () => !isPrimaryAudioHost && monitors.filter((m) => m.isActive).length > 1,
+    [isPrimaryAudioHost, monitors]
+  );
+  const effectiveEcoFps = Boolean(config.ecoFpsMode || isSecondarySurface);
 
   const karaokeMaxHeightPx = Math.max(300, viewport.h - safeArea.top - safeArea.bottom - 110);
 
@@ -482,6 +476,7 @@ export const App: React.FC = () => {
         secondaryHex={activeSecondaryHex}
         coverUrl={media.thumbnailDataUrl}
         customBgUrl={customBgUrl}
+        paused={paused}
       />
 
       <EdgeGlow
@@ -491,7 +486,7 @@ export const App: React.FC = () => {
         thickness={config.edgeGlowThickness ?? 1.0}
         sensitivity={config.visualizerSensitivity}
         bgEffect={config.bgEffect ?? (config.showAmbientDust ? 'dust' : 'none')}
-        ecoFps={config.ecoFpsMode}
+        ecoFps={effectiveEcoFps}
         accentRgb={activeAccentRgb}
         secondaryHex={activeSecondaryHex}
         spectrumRef={spectrumRef}
@@ -504,6 +499,7 @@ export const App: React.FC = () => {
         <DraggableWidget
           id="clock"
           label={t.widgetClock}
+          lang={lang}
           editMode={editMode}
           defaultPos={slots.clock.pos}
           savedPos={config.widgetPositions.clock}
@@ -524,6 +520,7 @@ export const App: React.FC = () => {
         <DraggableWidget
           id="visualizer"
           label={t.widgetVisualizer}
+          lang={lang}
           editMode={editMode}
           defaultPos={slots.visualizer.pos}
           savedPos={config.widgetPositions.visualizer}
@@ -542,7 +539,7 @@ export const App: React.FC = () => {
           <VinylStage
             styleMode={config.visualizerStyle}
             sensitivity={config.visualizerSensitivity}
-            ecoFps={config.ecoFpsMode}
+            ecoFps={effectiveEcoFps}
             accentHex={activeAccentHex}
             accentRgb={activeAccentRgb}
             vinylLabelHex={vinylLabelHex}
@@ -551,6 +548,7 @@ export const App: React.FC = () => {
             trackTitle={media.title}
             artist={media.artist}
             isPlaying={media.status === 'Playing'}
+            lang={lang}
             spectrumRef={spectrumRef}
             audioWakeRef={audioWakeRef}
             paused={paused}
@@ -564,6 +562,7 @@ export const App: React.FC = () => {
         <DraggableWidget
           id="trackDock"
           label={t.widgetTrackDock}
+          lang={lang}
           editMode={editMode}
           defaultPos={slots.trackDock.pos}
           savedPos={config.widgetPositions.trackDock}
@@ -595,47 +594,54 @@ export const App: React.FC = () => {
       )}
 
       {/* Synced Lyrics: ALWAYS stays mounted inside one stable slot so switching styles NEVER resets playback clock! */}
-      {config.lyricsStyle !== 'off' && (
-        <DraggableWidget
-          id="lyrics"
-          label={t.widgetLyrics}
-          editMode={editMode && config.lyricsStyle !== 'scatter'}
-          defaultPos={slots.lyrics.pos}
-          savedPos={config.widgetPositions.lyrics}
-          autoScale={slots.lyrics.autoScale}
-          userScale={config.lyricsStyle === 'scatter' ? 1 : getWidgetMeta('lyrics').scale}
-          userOpacity={getWidgetMeta('lyrics').opacity}
-          safeArea={safeArea}
-          zIndex={16}
-          onMove={handleWidgetMove}
-          onResize={handleWidgetResize}
-          onHide={() => updateConfig({ lyricsStyle: 'off' })}
-        >
-          <LyricsContainer
-            styleMode={config.lyricsStyle}
-            wordMode={config.lyricsWordMode || 'smooth'}
-            media={media}
-            lyrics={lyrics}
-            lyricsLoading={lyricsLoading}
-            lyricsAligning={lyricsAligning}
-            paused={paused}
-            offsetMs={activeTrackOffsetMs}
-            sizeScale={config.lyricsStyle === 'scatter' ? config.lyricsSize * getWidgetMeta('lyrics').scale : config.lyricsSize}
-            accentHex={activeAccentHex}
-            accentRgb={activeAccentRgb}
-            karaokeMaxHeightPx={karaokeMaxHeightPx}
-            onSeek={(ms) => hostApi.mediaControl('seek', ms)}
-            onRetryLyrics={(q) => hostApi.retryLyrics(q)}
-            onNudgeOffset={handleNudgeLyricsOffset}
-          />
-        </DraggableWidget>
-      )}
+      {config.lyricsStyle !== 'off' && (() => {
+        const isPortalFullScreen =
+          config.lyricsStyle === 'scatter' ||
+          (Boolean(config.lyricsFullScreen) && (config.lyricsStyle === 'cursor' || config.lyricsStyle === 'depth'));
+        return (
+          <DraggableWidget
+            id="lyrics"
+            label={t.widgetLyrics}
+            lang={lang}
+            editMode={editMode && !isPortalFullScreen}
+            defaultPos={slots.lyrics.pos}
+            savedPos={config.widgetPositions.lyrics}
+            autoScale={slots.lyrics.autoScale}
+            userScale={isPortalFullScreen ? 1 : getWidgetMeta('lyrics').scale}
+            userOpacity={getWidgetMeta('lyrics').opacity}
+            safeArea={safeArea}
+            zIndex={16}
+            onMove={handleWidgetMove}
+            onResize={handleWidgetResize}
+            onHide={() => updateConfig({ lyricsStyle: 'off' })}
+          >
+            <LyricsContainer
+              styleMode={config.lyricsStyle}
+              wordMode={config.lyricsWordMode || 'smooth'}
+              media={media}
+              lyrics={lyrics}
+              paused={paused}
+              ecoFps={effectiveEcoFps}
+              offsetMs={activeTrackOffsetMs}
+              sizeScale={isPortalFullScreen ? config.lyricsSize * getWidgetMeta('lyrics').scale : config.lyricsSize}
+              fullScreen={Boolean(config.lyricsFullScreen) && (config.lyricsStyle === 'cursor' || config.lyricsStyle === 'depth')}
+              accentHex={activeAccentHex}
+              accentRgb={activeAccentRgb}
+              spectrumRef={spectrumRef}
+              karaokeMaxHeightPx={karaokeMaxHeightPx}
+              lang={lang}
+              onSeek={(ms) => hostApi.mediaControl('seek', ms)}
+            />
+          </DraggableWidget>
+        );
+      })()}
 
       {/* Floating Player (Full / Compact / Bar) */}
       {config.showFloatingPlayer && (
         <DraggableWidget
           id="player"
           label={t.widgetPlayer}
+          lang={lang}
           editMode={editMode}
           defaultPos={slots.player.pos}
           savedPos={config.widgetPositions.player}
@@ -660,7 +666,7 @@ export const App: React.FC = () => {
             builtinVolume={config.builtinVolume}
             onControl={(action, posMs) => inHost && hostApi.mediaControl(action, posMs)}
             onSelectSession={(sid) => {
-              updateConfig({ selectedSessionId: sid });
+              setConfig((prev) => ({ ...prev, selectedSessionId: sid }));
               if (inHost) hostApi.selectSession(sid);
             }}
             onCycleLyrics={handleCycleLyrics}
@@ -683,6 +689,7 @@ export const App: React.FC = () => {
         <DraggableWidget
           id="weather"
           label={t.widgetWeather}
+          lang={lang}
           editMode={editMode}
           defaultPos={slots.weather.pos}
           savedPos={config.widgetPositions.weather}
@@ -704,6 +711,7 @@ export const App: React.FC = () => {
         <DraggableWidget
           id="sysStats"
           label={t.widgetSysStats}
+          lang={lang}
           editMode={editMode}
           defaultPos={slots.sysStats.pos}
           savedPos={config.widgetPositions.sysStats}
@@ -731,6 +739,7 @@ export const App: React.FC = () => {
         <DraggableWidget
           id="vuMeter"
           label={t.widgetVuMeter}
+          lang={lang}
           editMode={editMode}
           defaultPos={slots.vuMeter.pos}
           savedPos={config.widgetPositions.vuMeter}
@@ -748,7 +757,8 @@ export const App: React.FC = () => {
             accentRgb={activeAccentRgb}
             appName={media.appName}
             isPlaying={media.status === 'Playing'}
-            ecoFps={config.ecoFpsMode}
+            ecoFps={effectiveEcoFps}
+            lang={lang}
             spectrumRef={spectrumRef}
             audioWakeRef={audioWakeRef}
             paused={paused}
@@ -819,11 +829,11 @@ export const App: React.FC = () => {
         onChangeConfig={updateConfig}
         onApplyPreset={applyPreset}
         onSetMonitors={(mode, monId) => {
-          updateConfig({ monitorMode: mode, selectedMonitorId: monId });
+          setConfig((prev) => ({ ...prev, monitorMode: mode, selectedMonitorId: monId }));
           if (inHost) hostApi.setMonitorConfig(mode, monId);
         }}
         onSetDesktopMode={(mode) => {
-          updateConfig({ desktopMode: mode });
+          setConfig((prev) => ({ ...prev, desktopMode: mode }));
           if (inHost) hostApi.setDesktopMode(mode);
         }}
         onSetAutoStart={(en) => {
@@ -831,11 +841,8 @@ export const App: React.FC = () => {
           if (inHost) hostApi.setAutoStart(en);
         }}
         onPickBackground={() => inHost && hostApi.pickBackgroundFile()}
-        onPickLocalAudio={() => inHost && hostApi.pickLocalAudioFile()}
-        onOpenSearch={() => setSpotlightOpen(true)}
-        onUnpinTrack={(id) => inHost && hostApi.unpinTrack(id)}
         onSelectSession={(sid) => {
-          updateConfig({ selectedSessionId: sid });
+          setConfig((prev) => ({ ...prev, selectedSessionId: sid }));
           if (inHost) hostApi.selectSession(sid);
         }}
         onPinToDesktop={() => {

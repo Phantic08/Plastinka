@@ -24,7 +24,6 @@ internal static class Win32Interop
     public const uint LWA_ALPHA = 0x00000002;
     public const int WM_SYSCOMMAND = 0x0112;
     public const int SC_MINIMIZE = 0xF020;
-    public const int WM_WINDOWPOSCHANGING = 0x0046;
     public const int SW_HIDE = 0;
     public const int SW_SHOWNOACTIVATE = 4;
     public const int SW_SHOW = 5;
@@ -32,11 +31,9 @@ internal static class Win32Interop
 
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
-    public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_FRAMECHANGED = 0x0020;
     public const uint SWP_SHOWWINDOW = 0x0040;
-    public const uint SWP_ASYNCWINDOWPOS = 0x4000;
 
     public static readonly IntPtr HWND_BOTTOM = new(1);
     public static readonly IntPtr HWND_TOP = new(0);
@@ -54,10 +51,11 @@ internal static class Win32Interop
     public const int WM_MOUSEWHEEL = 0x020A;
     public const int WM_HOTKEY = 0x0312;
 
-    public const uint MOD_ALT = 0x0001;
     public const uint MOD_CONTROL = 0x0002;
     public const uint MOD_SHIFT = 0x0004;
     public const uint MOD_NOREPEAT = 0x4000;
+
+    public const int DWMWA_CLOAKED = 14;
 
     public const uint GA_ROOT = 2;
 
@@ -198,6 +196,12 @@ internal static class Win32Interop
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    public static extern bool GetLayeredWindowAttributes(IntPtr hwnd, out uint pcrKey, out byte pbAlpha, out uint pdwFlags);
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetWindowPos(
@@ -345,14 +349,15 @@ internal static class Win32Interop
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
     public static extern int SetCurrentProcessExplicitAppUserModelID(string AppID);
 
-    [DllImport("shell32.dll")]
-    public static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+    [ThreadStatic]
+    private static StringBuilder? t_classNameBuf;
 
     public static string GetWindowClassName(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return "";
-        var sb = new StringBuilder(128);
-        _ = GetClassName(hwnd, sb, sb.Capacity);
-        return sb.ToString();
+        var sb = t_classNameBuf ??= new StringBuilder(128);
+        sb.Clear();
+        int len = GetClassName(hwnd, sb, sb.Capacity);
+        return len > 0 ? sb.ToString() : "";
     }
 }

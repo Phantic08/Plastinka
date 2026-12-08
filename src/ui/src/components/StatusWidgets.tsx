@@ -11,8 +11,15 @@ export const ClockWidget: React.FC<{ accentRgb: string; styleMode?: ClockStyle; 
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(id);
+    let tid = 0;
+    const scheduleMinute = () => {
+      const d = new Date();
+      setNow(d);
+      const msToNextMin = Math.max(250, (60 - d.getSeconds()) * 1000 - d.getMilliseconds() + 60);
+      tid = window.setTimeout(scheduleMinute, msToNextMin);
+    };
+    scheduleMinute();
+    return () => window.clearTimeout(tid);
   }, []);
 
   const hours = now.getHours().toString().padStart(2, '0');

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
-import type { AudioSpectrum } from '../types/aura';
+import type { AudioSpectrum, UiLanguage } from '../types/aura';
+import { formatAppName, getLocale } from '../utils/i18n';
 
 interface VuMeterWidgetProps {
   accentHex: string;
@@ -7,6 +8,7 @@ interface VuMeterWidgetProps {
   appName: string;
   isPlaying: boolean;
   ecoFps: boolean;
+  lang?: UiLanguage;
   spectrumRef: React.MutableRefObject<AudioSpectrum>;
   audioWakeRef: React.MutableRefObject<Set<() => void>>;
   paused: boolean;
@@ -22,10 +24,13 @@ export const VuMeterWidget: React.FC<VuMeterWidgetProps> = ({
   appName,
   isPlaying,
   ecoFps,
+  lang,
   spectrumRef,
   audioWakeRef,
   paused,
 }) => {
+  const t = getLocale(lang);
+  const formattedApp = formatAppName(appName, lang);
   const bassBarRef = useRef<HTMLDivElement | null>(null);
   const midBarRef = useRef<HTMLDivElement | null>(null);
   const highBarRef = useRef<HTMLDivElement | null>(null);
@@ -109,11 +114,11 @@ export const VuMeterWidget: React.FC<VuMeterWidgetProps> = ({
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.04em', color: 'rgba(255,255,255,0.72)' }}>
-          {appName ? appName.slice(0, 15) : 'Звук'}
+          {formattedApp ? formattedApp.slice(0, 15) : t.vuAudio}
         </span>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
           <span style={{ fontSize: 9.5, fontWeight: 600, color: isPlaying ? '#34d399' : 'rgba(255,255,255,0.45)' }}>
-            {isPlaying ? 'Играет' : 'Пауза'}
+            {isPlaying ? t.statusPlaying : t.statusPaused}
           </span>
           <div
             ref={beatDotRef}
@@ -131,9 +136,9 @@ export const VuMeterWidget: React.FC<VuMeterWidgetProps> = ({
 
       {(
         [
-          ['Низ', bassBarRef, accentHex],
-          ['Сред', midBarRef, `rgba(${accentRgb}, 0.78)`],
-          ['Выс', highBarRef, '#e2e8f0'],
+          [t.vuLow, bassBarRef, accentHex],
+          [t.vuMid, midBarRef, `rgba(${accentRgb}, 0.78)`],
+          [t.vuHigh, highBarRef, '#e2e8f0'],
         ] as const
       ).map(([lbl, ref, col]) => (
         <div key={lbl} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

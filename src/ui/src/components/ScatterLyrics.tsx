@@ -69,6 +69,7 @@ export const ScatterLyrics: React.FC<ScatterLyricsProps> = ({
   const lines = lyrics?.synced ? lyrics.lines : [];
   const activeIndex = useMemo(() => findActiveLyricIndex(lines, positionMs), [lines, positionMs]);
   const currentLine = activeIndex >= 0 ? lines[activeIndex] : null;
+  const nextLine = activeIndex >= 0 && activeIndex + 1 < lines.length ? lines[activeIndex + 1] : null;
   const words = currentLine?.words ?? [];
 
   const wordSlots = useMemo<WordSlot[]>(() => {
@@ -120,6 +121,8 @@ export const ScatterLyrics: React.FC<ScatterLyricsProps> = ({
         const slot = wordSlots[i];
         if (!slot) return null;
 
+        const isLast = i === words.length - 1;
+        const isTightEnd = isLast && nextLine !== null && nextLine.timeMs - w.timeMs < 160;
         const isActiveNow = showAllLineWords
           ? true
           : positionMs >= w.timeMs && positionMs <= w.endMs + 110;
@@ -135,11 +138,10 @@ export const ScatterLyrics: React.FC<ScatterLyricsProps> = ({
               transform: `translate(-50%, -50%) rotate(${slot.rotate}deg)`,
               maxWidth: '30vw',
               textAlign: 'center',
-              willChange: 'transform, opacity',
             }}
           >
             <span
-              className="scatter-word-pop"
+              className={isTightEnd ? 'scatter-word-pop-fast' : 'scatter-word-pop'}
               style={{
                 display: 'inline-block',
                 fontFamily: 'var(--font-display)',

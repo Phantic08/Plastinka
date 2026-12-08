@@ -28,18 +28,42 @@ public sealed class LocalAudioProxyServer : IDisposable
         Timeout = TimeSpan.FromMinutes(30)
     };
 
+    private sealed record PendingBrowserCommand(
+        long Id,
+        string Action,
+        double? PositionMs,
+        string TargetSite,
+        int TargetTabId,
+        long CreatedMonoMs,
+        long Ts);
+
+    private const int MaxCoverCacheEntries = 12;
+    private const long CommandTtlMs = 2600;
+
     private readonly HttpListener _listener = new();
     private readonly ConcurrentDictionary<string, string> _remoteStreams = new();
-    private readonly ConcurrentQueue<object> _pendingBrowserCommands = new();
+    private readonly List<PendingBrowserCommand> _pendingBrowserCommands = new();
+    private readonly Queue<long> _dequeuedCmdOrder = new();
+    private readonly HashSet<long> _dequeuedCmdIds = new();
+    private readonly object _cmdLock = new();
+    private long _nextCmdId;
     private readonly CancellationTokenSource _cts = new();
 
-    private byte[] _coverBytes = Array.Empty<byte>();
-    private string _coverMime = "image/jpeg";
-    private string _coverVersion = "";
+    private readonly Dictionary<string, (byte[] Bytes, string Mime)> _coverCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Queue<string> _coverOrder = new();
+    private readonly ConcurrentDictionary<string, string> _remoteCoverUrlCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, long> _remoteCoverFailUntil = new(StringComparer.OrdinalIgnoreCase);
+    private string _latestCoverVer = "";
     private readonly object _coverLock = new();
+
+    private static readonly HttpClient CoverHttp = new(new HttpClientHandler { AllowAutoRedirect = true })
+    {
+        Timeout = TimeSpan.FromSeconds(3.2)
+    };
 
     public int Port { get; }
     public event Action<BrowserMediaUpdateDto>? BrowserMediaUpdated;
+    public event Action? ShowSettingsRequested;
 
     public LocalAudioProxyServer()
     {
@@ -47,13 +71,106 @@ public sealed class LocalAudioProxyServer : IDisposable
         _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
     }
 
-    public void EnqueueBrowserCommand(string action, double? positionMs = null)
+    public long EnqueueBrowserCommand(string action, double? positionMs = null, string? targetSite = null, int targetTabId = 0)
     {
-        // Keep queue small so stale commands never pile up
-        while (_pendingBrowserCommands.Count > 3)
-            _pendingBrowserCommands.TryDequeue(out _);
+        long id = Interlocked.Increment(ref _nextCmdId);
+        long nowMono = Environment.TickCount64;
+        var cmd = new PendingBrowserCommand(
+            id,
+            action,
+            positionMs,
+            (targetSite ?? "").Trim(),
+            targetTabId,
+            nowMono,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 
-        _pendingBrowserCommands.Enqueue(new { action, positionMs, ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+        lock (_cmdLock)
+        {
+            PruneExpiredLocked(nowMono);
+            while (_pendingBrowserCommands.Count >= 4)
+                _pendingBrowserCommands.RemoveAt(0);
+            _pendingBrowserCommands.Add(cmd);
+        }
+        return id;
+    }
+
+    public bool WasCommandDequeued(long cmdId)
+    {
+        if (cmdId <= 0) return false;
+        lock (_cmdLock)
+        {
+            return _dequeuedCmdIds.Contains(cmdId);
+        }
+    }
+
+    public bool CancelPendingCommand(long cmdId)
+    {
+        if (cmdId <= 0) return false;
+        lock (_cmdLock)
+        {
+            int idx = _pendingBrowserCommands.FindIndex(c => c.Id == cmdId);
+            if (idx >= 0)
+            {
+                _pendingBrowserCommands.RemoveAt(idx);
+                return true;
+            }
+            return false;
+        }
+    }
+
+    public void ClearPendingBrowserCommands()
+    {
+        lock (_cmdLock)
+        {
+            _pendingBrowserCommands.Clear();
+        }
+    }
+
+    private object? TryDequeueCommandFor(BrowserMediaUpdateDto? dto)
+    {
+        long nowMono = Environment.TickCount64;
+        string site = dto?.Site ?? "";
+        int tabId = dto?.TabId ?? 0;
+
+        lock (_cmdLock)
+        {
+            PruneExpiredLocked(nowMono);
+            if (_pendingBrowserCommands.Count == 0) return null;
+
+            int matchIdx = -1;
+            for (int i = 0; i < _pendingBrowserCommands.Count; i++)
+            {
+                var c = _pendingBrowserCommands[i];
+                bool tabOk = c.TargetTabId <= 0 || tabId <= 0 || c.TargetTabId == tabId;
+                bool siteOk = string.IsNullOrEmpty(c.TargetSite) || string.IsNullOrEmpty(site) ||
+                    string.Equals(c.TargetSite, site, StringComparison.OrdinalIgnoreCase);
+                if (tabOk && siteOk)
+                {
+                    matchIdx = i;
+                    break;
+                }
+            }
+
+            if (matchIdx < 0) return null;
+
+            var chosen = _pendingBrowserCommands[matchIdx];
+            _pendingBrowserCommands.RemoveAt(matchIdx);
+            _dequeuedCmdIds.Add(chosen.Id);
+            _dequeuedCmdOrder.Enqueue(chosen.Id);
+            while (_dequeuedCmdOrder.Count > 48)
+                _dequeuedCmdIds.Remove(_dequeuedCmdOrder.Dequeue());
+
+            return new { id = chosen.Id, action = chosen.Action, positionMs = chosen.PositionMs, ts = chosen.Ts };
+        }
+    }
+
+    private void PruneExpiredLocked(long nowMono)
+    {
+        for (int i = _pendingBrowserCommands.Count - 1; i >= 0; i--)
+        {
+            if (nowMono - _pendingBrowserCommands[i].CreatedMonoMs > CommandTtlMs)
+                _pendingBrowserCommands.RemoveAt(i);
+        }
     }
 
     public void Start()
@@ -67,13 +184,190 @@ public sealed class LocalAudioProxyServer : IDisposable
         if (bytes.Length == 0) return "";
         var hash = System.Security.Cryptography.SHA256.HashData(bytes);
         var ver = Convert.ToHexString(hash)[..12].ToLowerInvariant();
+        var mime = string.IsNullOrWhiteSpace(contentType) ? "image/jpeg" : contentType;
         lock (_coverLock)
         {
-            _coverBytes = bytes;
-            _coverMime = string.IsNullOrWhiteSpace(contentType) ? "image/jpeg" : contentType;
-            _coverVersion = ver;
+            if (!_coverCache.ContainsKey(ver))
+            {
+                _coverCache[ver] = (bytes, mime);
+                _coverOrder.Enqueue(ver);
+                while (_coverOrder.Count > MaxCoverCacheEntries)
+                {
+                    var oldest = _coverOrder.Dequeue();
+                    if (!string.Equals(oldest, ver, StringComparison.OrdinalIgnoreCase))
+                        _coverCache.Remove(oldest);
+                }
+            }
+            _latestCoverVer = ver;
         }
         return $"http://127.0.0.1:{Port}/cover?v={ver}";
+    }
+
+    public async Task<string?> FetchAndCacheRemoteCoverAsync(string url, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (url.StartsWith($"http://127.0.0.1:{Port}/", StringComparison.OrdinalIgnoreCase))
+            return url;
+
+        if (_remoteCoverUrlCache.TryGetValue(url, out var cachedLocal))
+        {
+            var idx = cachedLocal.IndexOf("v=", StringComparison.OrdinalIgnoreCase);
+            var ver = idx >= 0 ? cachedLocal[(idx + 2)..] : "";
+            lock (_coverLock)
+            {
+                if (!string.IsNullOrEmpty(ver) && _coverCache.ContainsKey(ver))
+                    return cachedLocal;
+            }
+        }
+
+        long nowMono = Environment.TickCount64;
+        if (_remoteCoverFailUntil.TryGetValue(url, out var failUntil) && nowMono < failUntil)
+            return null;
+
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+            using var resp = await CoverHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                _remoteCoverFailUntil[url] = nowMono + 120_000;
+                return null;
+            }
+            var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            if (bytes.Length < 128 || bytes.Length > 5 * 1024 * 1024)
+            {
+                _remoteCoverFailUntil[url] = nowMono + 120_000;
+                return null;
+            }
+            var mime = resp.Content.Headers.ContentType?.MediaType;
+            if (string.IsNullOrWhiteSpace(mime) || mime == "application/octet-stream")
+                mime = SniffImageMime(bytes);
+            var localUrl = SetActiveCover(bytes, mime);
+            if (_remoteCoverUrlCache.Count > 48) _remoteCoverUrlCache.Clear();
+            _remoteCoverUrlCache[url] = localUrl;
+            _remoteCoverFailUntil.TryRemove(url, out _);
+            return localUrl;
+        }
+        catch
+        {
+            _remoteCoverFailUntil[url] = nowMono + 120_000;
+            return null;
+        }
+    }
+
+    public async Task<string?> LookupItunesCoverAsync(string title, string artist, string album, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return null;
+        var cleanArtist = System.Text.RegularExpressions.Regex.Replace(artist ?? "", @"[\p{So}\p{Cs}]+", " ").Trim();
+        var cleanTitle = System.Text.RegularExpressions.Regex.Replace(title, @"[\p{So}\p{Cs}]+", " ").Trim();
+        var cacheKey = $"itunes:{cleanArtist.ToLowerInvariant()}|{cleanTitle.ToLowerInvariant()}";
+
+        if (_remoteCoverUrlCache.TryGetValue(cacheKey, out var cachedLocal))
+        {
+            var idx = cachedLocal.IndexOf("v=", StringComparison.OrdinalIgnoreCase);
+            var ver = idx >= 0 ? cachedLocal[(idx + 2)..] : "";
+            lock (_coverLock)
+            {
+                if (!string.IsNullOrEmpty(ver) && _coverCache.ContainsKey(ver))
+                    return cachedLocal;
+            }
+        }
+
+        long nowMono = Environment.TickCount64;
+        if (_remoteCoverFailUntil.TryGetValue(cacheKey, out var failUntil) && nowMono < failUntil)
+            return null;
+
+        try
+        {
+            var query = string.IsNullOrWhiteSpace(cleanArtist) ? cleanTitle : $"{cleanArtist} {cleanTitle}";
+            var apiUrl = $"https://itunes.apple.com/search?term={Uri.EscapeDataString(query)}&entity=song&limit=5";
+            using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
+            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0");
+            using var resp = await CoverHttp.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                _remoteCoverFailUntil[cacheKey] = nowMono + 180_000;
+                return null;
+            }
+            var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
+            {
+                _remoteCoverFailUntil[cacheKey] = nowMono + 180_000;
+                return null;
+            }
+
+            string bestArt = "";
+            int bestScore = -1;
+            var lowTitle = cleanTitle.ToLowerInvariant();
+            var lowArtist = cleanArtist.ToLowerInvariant();
+            var lowAlbum = (album ?? "").Trim().ToLowerInvariant();
+            foreach (var item in results.EnumerateArray())
+            {
+                var art = item.TryGetProperty("artworkUrl100", out var ap) ? ap.GetString() ?? "" : "";
+                if (string.IsNullOrWhiteSpace(art)) continue;
+                var rt = (item.TryGetProperty("trackName", out var tp) ? tp.GetString() ?? "" : "").ToLowerInvariant();
+                var ra = (item.TryGetProperty("artistName", out var arp) ? arp.GetString() ?? "" : "").ToLowerInvariant();
+                var ral = (item.TryGetProperty("collectionName", out var cp) ? cp.GetString() ?? "" : "").ToLowerInvariant();
+
+                int score = 0;
+                if (rt == lowTitle) score += 6;
+                else if (rt.Contains(lowTitle) || lowTitle.Contains(rt)) score += 3;
+                if (!string.IsNullOrEmpty(lowArtist))
+                {
+                    if (ra == lowArtist) score += 6;
+                    else if (ra.Contains(lowArtist) || lowArtist.Contains(ra)) score += 3;
+                    else if (lowArtist.Split(',', '&').Any(p => p.Trim().Length >= 2 && ra.Contains(p.Trim()))) score += 2;
+                }
+                if (!string.IsNullOrEmpty(lowAlbum) && (ral == lowAlbum || ral.Contains(lowAlbum))) score += 2;
+
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestArt = art;
+                }
+            }
+
+            if (string.IsNullOrEmpty(bestArt) || bestScore < (string.IsNullOrEmpty(lowArtist) ? 3 : 4))
+            {
+                _remoteCoverFailUntil[cacheKey] = nowMono + 180_000;
+                return null;
+            }
+
+            var hdArt = bestArt.Replace("100x100bb", "600x600bb").Replace("100x100", "600x600");
+            var localUrl = await FetchAndCacheRemoteCoverAsync(hdArt, ct).ConfigureAwait(false)
+                ?? await FetchAndCacheRemoteCoverAsync(bestArt, ct).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(localUrl))
+            {
+                _remoteCoverUrlCache[cacheKey] = localUrl;
+                return localUrl;
+            }
+            _remoteCoverFailUntil[cacheKey] = nowMono + 180_000;
+            return null;
+        }
+        catch
+        {
+            _remoteCoverFailUntil[cacheKey] = nowMono + 180_000;
+            return null;
+        }
+    }
+
+    public static string SniffImageMime(byte[] bytes)
+    {
+        if (bytes.Length >= 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47)
+            return "image/png";
+        if (bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+            return "image/jpeg";
+        if (bytes.Length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+            && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P')
+            return "image/webp";
+        if (bytes.Length >= 4 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8')
+            return "image/gif";
+        if (bytes.Length >= 2 && bytes[0] == 'B' && bytes[1] == 'M')
+            return "image/bmp";
+        return "image/jpeg";
     }
 
     public string RegisterRemoteStream(string remoteUrl)
@@ -132,44 +426,65 @@ public sealed class LocalAudioProxyServer : IDisposable
                 return;
             }
 
+            if (path == "/api/show-settings" && req.HttpMethod == "POST")
+            {
+                try { ShowSettingsRequested?.Invoke(); } catch { }
+                await WriteJsonAsync(res, new { ok = true }, ct);
+                return;
+            }
+
             if (path == "/api/browser/state" && req.HttpMethod == "POST")
             {
                 using var reader = new StreamReader(req.InputStream, Encoding.UTF8);
                 var body = await reader.ReadToEndAsync(ct);
+                BrowserMediaUpdateDto? dto = null;
                 if (!string.IsNullOrWhiteSpace(body))
                 {
                     try
                     {
-                        var dto = JsonSerializer.Deserialize<BrowserMediaUpdateDto>(body, JsonOpts);
+                        dto = JsonSerializer.Deserialize<BrowserMediaUpdateDto>(body, JsonOpts);
                         if (dto is not null)
                             BrowserMediaUpdated?.Invoke(dto);
                     }
                     catch { }
                 }
 
-                _pendingBrowserCommands.TryDequeue(out var nextCmd);
+                var nextCmd = TryDequeueCommandFor(dto);
                 await WriteJsonAsync(res, new { ok = true, command = nextCmd }, ct);
                 return;
             }
 
             if (path == "/cover")
             {
-                byte[] bytes;
-                string mime;
+                var reqVer = req.QueryString["v"] ?? "";
+                byte[] bytes = Array.Empty<byte>();
+                string mime = "image/jpeg";
+                bool exactVersionHit = false;
                 lock (_coverLock)
                 {
-                    bytes = _coverBytes;
-                    mime = _coverMime;
+                    if (!string.IsNullOrEmpty(reqVer) && _coverCache.TryGetValue(reqVer, out var hit))
+                    {
+                        bytes = hit.Bytes;
+                        mime = hit.Mime;
+                        exactVersionHit = true;
+                    }
+                    else if (string.IsNullOrEmpty(reqVer) && !string.IsNullOrEmpty(_latestCoverVer) &&
+                        _coverCache.TryGetValue(_latestCoverVer, out var latest))
+                    {
+                        bytes = latest.Bytes;
+                        mime = latest.Mime;
+                    }
                 }
                 if (bytes.Length == 0)
                 {
                     res.StatusCode = 404;
+                    res.AddHeader("Cache-Control", "no-store");
                     res.Close();
                     return;
                 }
                 res.StatusCode = 200;
                 res.ContentType = mime;
-                res.AddHeader("Cache-Control", "public, max-age=3600");
+                res.AddHeader("Cache-Control", exactVersionHit ? "public, max-age=3600, immutable" : "no-store");
                 res.ContentLength64 = bytes.Length;
                 await res.OutputStream.WriteAsync(bytes, ct);
                 res.Close();

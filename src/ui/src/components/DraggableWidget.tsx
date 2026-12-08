@@ -1,10 +1,12 @@
 import React, { useRef, useState } from 'react';
 import { Minus, Plus, X } from 'lucide-react';
-import type { SafeAreaInsets, WidgetPosition } from '../types/aura';
+import type { SafeAreaInsets, UiLanguage, WidgetPosition } from '../types/aura';
+import { getLocale } from '../utils/i18n';
 
 interface DraggableWidgetProps {
   id: string;
   label: string;
+  lang?: UiLanguage;
   editMode: boolean;
   defaultPos: WidgetPosition;
   savedPos?: WidgetPosition;
@@ -22,6 +24,7 @@ interface DraggableWidgetProps {
 export const DraggableWidget: React.FC<DraggableWidgetProps> = ({
   id,
   label,
+  lang,
   editMode,
   defaultPos,
   savedPos,
@@ -35,6 +38,7 @@ export const DraggableWidget: React.FC<DraggableWidgetProps> = ({
   onHide,
   children,
 }) => {
+  const t = getLocale(lang);
   const pos = savedPos ?? defaultPos;
   const effectiveScale = Math.max(0.45, Math.min(1.65, autoScale * userScale));
 
@@ -137,7 +141,7 @@ export const DraggableWidget: React.FC<DraggableWidgetProps> = ({
         >
           <span>✥ {label}</span>
           <button
-            title="Уменьшить"
+            title={t.shrinkWidget}
             onClick={(e) => {
               e.stopPropagation();
               onResize(id, Number(Math.max(0.55, userScale - 0.1).toFixed(2)));
@@ -148,7 +152,7 @@ export const DraggableWidget: React.FC<DraggableWidgetProps> = ({
           </button>
           <span style={{ fontSize: 10, opacity: 0.8 }}>{Math.round(userScale * 100)}%</span>
           <button
-            title="Увеличить"
+            title={t.enlargeWidget}
             onClick={(e) => {
               e.stopPropagation();
               onResize(id, Number(Math.min(1.55, userScale + 0.1).toFixed(2)));
@@ -159,7 +163,7 @@ export const DraggableWidget: React.FC<DraggableWidgetProps> = ({
           </button>
           {onHide && (
             <button
-              title="Убрать виджет"
+              title={t.hideWidget}
               onClick={(e) => {
                 e.stopPropagation();
                 onHide();
@@ -178,7 +182,7 @@ export const DraggableWidget: React.FC<DraggableWidgetProps> = ({
       {editMode && (
         <div
           data-resize-handle="true"
-          title="Потяни, чтобы изменить размер"
+          title={t.dragResize}
           onPointerDown={handleResizeDown}
           style={{
             position: 'absolute',

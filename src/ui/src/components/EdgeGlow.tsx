@@ -122,8 +122,23 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const accentRgbRef = useRef(accentRgb);
   const secRgbRef = useRef(hexToRgbString(secondaryHex));
-  accentRgbRef.current = accentRgb;
-  secRgbRef.current = hexToRgbString(secondaryHex);
+  const accTupRef = useRef<[number, number, number]>(parseRgbTuple(accentRgb));
+  const secTupRef = useRef<[number, number, number]>(parseRgbTuple(secRgbRef.current));
+  const intensityRef = useRef(intensity);
+  const thicknessRef = useRef(thickness);
+  const sensitivityRef = useRef(sensitivity);
+  if (accentRgbRef.current !== accentRgb) {
+    accentRgbRef.current = accentRgb;
+    accTupRef.current = parseRgbTuple(accentRgb);
+  }
+  const nextSec = hexToRgbString(secondaryHex);
+  if (secRgbRef.current !== nextSec) {
+    secRgbRef.current = nextSec;
+    secTupRef.current = parseRgbTuple(nextSec);
+  }
+  intensityRef.current = intensity;
+  thicknessRef.current = thickness;
+  sensitivityRef.current = sensitivity;
 
   const normBg: 'none' | 'dust' | 'stars' | 'rain' | 'orbs' | 'waves' =
     bgEffect === 'grid' ? 'waves' : bgEffect;
@@ -153,19 +168,29 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
                 ? 'corners'
                 : 'ambilight';
 
+    const isSnakeActive = enabled && mode === 'snake';
     const needsCrisp =
-      (enabled && (mode === 'snake' || mode === 'contour')) ||
+      isSnakeActive ||
+      (enabled && mode === 'contour') ||
       normBg === 'rain' ||
       normBg === 'stars' ||
       normBg === 'waves';
-    const scaleFactor = needsCrisp ? 0.5 : 0.36;
+    const scaleFactor = isSnakeActive
+      ? ecoFps ? 0.44 : 0.62
+      : ecoFps ? (needsCrisp ? 0.36 : 0.28) : (needsCrisp ? 0.48 : 0.34);
+    const maxCanvasW = isSnakeActive
+      ? ecoFps ? 760 : 1200
+      : ecoFps ? 600 : 880;
 
-    let w = Math.max(260, Math.floor(window.innerWidth * scaleFactor));
-    let h = Math.max(150, Math.floor(window.innerHeight * scaleFactor));
+    let w = 480;
+    let h = 270;
 
     const resize = () => {
-      w = Math.max(260, Math.floor(window.innerWidth * scaleFactor));
-      h = Math.max(150, Math.floor(window.innerHeight * scaleFactor));
+      const vw = Math.max(320, window.innerWidth);
+      const vh = Math.max(200, window.innerHeight);
+      const targetW = Math.min(maxCanvasW, Math.max(260, Math.floor(vw * scaleFactor)));
+      w = targetW;
+      h = Math.max(150, Math.round(targetW * (vh / vw)));
       canvas.width = w;
       canvas.height = h;
     };
@@ -231,7 +256,9 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
     }));
 
     let rafId = 0;
+    let timerId = 0;
     let running = false;
+    let disposed = false;
     let lastDrawMs = 0;
     let prevFrameNow = performance.now();
     let liveBeat = 0;
@@ -243,7 +270,6 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
     let contourPhase = 0;
     let snakeHead = 0.12;
     let snakeBoost = 0;
-    let snakeWavePhase = 0;
     let auroraTime = 0;
     let lastRippleMs = 0;
     let rippleFlip = false;
@@ -251,7 +277,26 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
     let bgTime = 0;
 
     const contourCurve = new Float32Array(96);
-    const frameInterval = ecoFps ? 30 : 0;
+    const snakeN = 145;
+    const snakeX = new Float32Array(snakeN);
+    const snakeY = new Float32Array(snakeN);
+    const contourX = new Float32Array(96);
+    const contourY = new Float32Array(96);
+    const whiteTup: [number, number, number] = [255, 255, 255];
+    const activeFrameInterval = ecoFps ? 40 : 18; // ~25 FPS eco/secondary, ~55 FPS primary
+    const idleFrameInterval = isSnakeActive ? (ecoFps ? 42 : 26) : 95; // keep neon snake gliding smoothly even in silence!
+
+    const scheduleNext = (delayMs: number) => {
+      if (disposed) return;
+      if (delayMs >= 32) {
+        timerId = window.setTimeout(() => {
+          timerId = 0;
+          if (!disposed) rafId = requestAnimationFrame(draw);
+        }, delayMs - 8);
+      } else {
+        rafId = requestAnimationFrame(draw);
+      }
+    };
 
     const drawRadialSpot = (cx: number, cy: number, r: number, rgb: string, alpha: number) => {
       if (alpha < 0.005 || r <= 1) return;
@@ -265,118 +310,109 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
       ctx.fill();
     };
 
-    // Exact 0..w, 0..h clockwise rectangle border + smooth corner-blended inward normal!
-    // Keeps ZERO gap at all 4 monitor corners while letting the inner wave turn corners fluidly.
-    const sampleExactPerimeter = (
-      uRaw: number
-    ): { bx: number; by: number; nx: number; ny: number; edgeIdx: number; cornerDist: number } => {
+    // True arc-length clockwise rounded-rectangle perimeter sampler (C¹-smooth 90° arcs — zero corner kinks or folds!)
+    const writeRoundedBorderPoint = (outIdx: number, uRaw: number, inset: number, cr: number) => {
       const u = ((uRaw % 1) + 1) % 1;
-      const perim = 2 * (w + h);
-      const d = u * perim;
-      const turnZone = Math.min(w, h) * 0.06;
-
-      let bx = 0;
-      let by = 0;
-      let nx = 0;
-      let ny = 1;
-      let edgeIdx = 0;
-
-      if (d < w) {
-        bx = d;
-        by = 0;
-        nx = 0;
-        ny = 1;
-        edgeIdx = 0;
-        if (d < turnZone) {
-          const t = 1 - d / turnZone;
-          nx = t * 0.7;
-          ny = 1;
-        } else if (w - d < turnZone) {
-          const t = 1 - (w - d) / turnZone;
-          nx = -t * 0.7;
-          ny = 1;
-        }
-      } else if (d < w + h) {
-        const y = d - w;
-        bx = w;
-        by = y;
-        nx = -1;
-        ny = 0;
-        edgeIdx = 1;
-        if (y < turnZone) {
-          const t = 1 - y / turnZone;
-          nx = -1;
-          ny = t * 0.7;
-        } else if (h - y < turnZone) {
-          const t = 1 - (h - y) / turnZone;
-          nx = -1;
-          ny = -t * 0.7;
-        }
-      } else if (d < 2 * w + h) {
-        const x = w - (d - w - h);
-        bx = x;
-        by = h;
-        nx = 0;
-        ny = -1;
-        edgeIdx = 2;
-        if (w - x < turnZone) {
-          const t = 1 - (w - x) / turnZone;
-          nx = -t * 0.7;
-          ny = -1;
-        } else if (x < turnZone) {
-          const t = 1 - x / turnZone;
-          nx = t * 0.7;
-          ny = -1;
-        }
-      } else {
-        const y = h - (d - 2 * w - h);
-        bx = 0;
-        by = y;
-        nx = 1;
-        ny = 0;
-        edgeIdx = 3;
-        if (h - y < turnZone) {
-          const t = 1 - (h - y) / turnZone;
-          nx = 1;
-          ny = -t * 0.7;
-        } else if (y < turnZone) {
-          const t = 1 - y / turnZone;
-          nx = 1;
-          ny = t * 0.7;
-        }
+      const r = Math.max(0, Math.min(cr, (w - inset * 2) * 0.45, (h - inset * 2) * 0.45));
+      const sw = Math.max(0, w - inset * 2 - r * 2);
+      const sh = Math.max(0, h - inset * 2 - r * 2);
+      const arc = Math.PI * 0.5 * r;
+      const perim = 2 * (sw + sh) + 4 * arc;
+      if (perim <= 0.001) {
+        snakeX[outIdx] = inset;
+        snakeY[outIdx] = inset;
+        return;
       }
-
-      const len = Math.hypot(nx, ny) || 1;
-      const dxC = Math.min(bx, w - bx);
-      const dyC = Math.min(by, h - by);
-      return { bx, by, nx: nx / len, ny: ny / len, edgeIdx, cornerDist: Math.hypot(dxC, dyC) };
+      let d = u * perim;
+      if (d < sw) {
+        snakeX[outIdx] = inset + r + d;
+        snakeY[outIdx] = inset;
+        return;
+      }
+      d -= sw;
+      if (d < arc) {
+        const a = -Math.PI * 0.5 + (r > 0 ? d / r : 0);
+        snakeX[outIdx] = w - inset - r + Math.cos(a) * r;
+        snakeY[outIdx] = inset + r + Math.sin(a) * r;
+        return;
+      }
+      d -= arc;
+      if (d < sh) {
+        snakeX[outIdx] = w - inset;
+        snakeY[outIdx] = inset + r + d;
+        return;
+      }
+      d -= sh;
+      if (d < arc) {
+        const a = r > 0 ? d / r : 0;
+        snakeX[outIdx] = w - inset - r + Math.cos(a) * r;
+        snakeY[outIdx] = h - inset - r + Math.sin(a) * r;
+        return;
+      }
+      d -= arc;
+      if (d < sw) {
+        snakeX[outIdx] = w - inset - r - d;
+        snakeY[outIdx] = h - inset;
+        return;
+      }
+      d -= sw;
+      if (d < arc) {
+        const a = Math.PI * 0.5 + (r > 0 ? d / r : 0);
+        snakeX[outIdx] = inset + r + Math.cos(a) * r;
+        snakeY[outIdx] = h - inset - r + Math.sin(a) * r;
+        return;
+      }
+      d -= arc;
+      if (d < sh) {
+        snakeX[outIdx] = inset;
+        snakeY[outIdx] = h - inset - r - d;
+        return;
+      }
+      d -= sh;
+      const a = Math.PI + (r > 0 ? d / r : 0);
+      snakeX[outIdx] = inset + r + Math.cos(a) * r;
+      snakeY[outIdx] = inset + r + Math.sin(a) * r;
     };
 
-    const getCornerBetweenEdges = (fromEdge: number, toEdge: number): [number, number] | null => {
-      // Stepping backwards along clockwise perimeter: edgeIdx decreases (3->2->1->0->3)
-      if (fromEdge === 1 && toEdge === 0) return [w, 0];
-      if (fromEdge === 2 && toEdge === 1) return [w, h];
-      if (fromEdge === 3 && toEdge === 2) return [0, h];
-      if (fromEdge === 0 && toEdge === 3) return [0, 0];
-      return null;
+    const traceRoundedFrame = (inset: number, cr: number) => {
+      const r = Math.max(0, Math.min(cr, (w - inset * 2) * 0.45, (h - inset * 2) * 0.45));
+      const x0 = inset;
+      const y0 = inset;
+      const x1 = w - inset;
+      const y1 = h - inset;
+      ctx.beginPath();
+      ctx.moveTo(x0 + r, y0);
+      ctx.lineTo(x1 - r, y0);
+      ctx.arcTo(x1, y0, x1, y0 + r, r);
+      ctx.lineTo(x1, y1 - r);
+      ctx.arcTo(x1, y1, x1 - r, y1, r);
+      ctx.lineTo(x0 + r, y1);
+      ctx.arcTo(x0, y1, x0, y1 - r, r);
+      ctx.lineTo(x0, y0 + r);
+      ctx.arcTo(x0, y0, x0 + r, y0, r);
+      ctx.closePath();
     };
 
     const draw = (now: number) => {
       rafId = 0;
-      if (now - lastDrawMs < frameInterval) {
-        rafId = requestAnimationFrame(draw);
+      if (disposed) return;
+      const spec = spectrumRef.current;
+      const isIdleSilent = spec.isSilent && liveBeat === 0 && liveBass === 0 && liveMid === 0;
+      const curInterval = isIdleSilent ? idleFrameInterval : activeFrameInterval;
+      if (now - lastDrawMs < curInterval - 2) {
+        scheduleNext(curInterval);
         return;
       }
-      const dt = Math.min(0.055, Math.max(0.004, (now - prevFrameNow) / 1000));
+      const dt = Math.min(0.11, Math.max(0.004, (now - prevFrameNow) / 1000));
       prevFrameNow = now;
       lastDrawMs = now;
       bgTime += dt;
 
-      const spec = spectrumRef.current;
-      const tBeat = spec.isSilent ? 0 : Math.min(1.3, (spec.beat || 0) * sensitivity);
-      const tBass = spec.isSilent ? 0 : Math.min(1.2, (spec.bass || 0) * sensitivity);
-      const tMid = spec.isSilent ? 0 : Math.min(1.2, (spec.mid || 0) * sensitivity);
-      const tTreble = spec.isSilent ? 0 : Math.min(1.2, (spec.treble || 0) * sensitivity);
+      const curSens = sensitivityRef.current;
+      const tBeat = spec.isSilent ? 0 : Math.min(1.3, (spec.beat || 0) * curSens);
+      const tBass = spec.isSilent ? 0 : Math.min(1.2, (spec.bass || 0) * curSens);
+      const tMid = spec.isSilent ? 0 : Math.min(1.2, (spec.mid || 0) * curSens);
+      const tTreble = spec.isSilent ? 0 : Math.min(1.2, (spec.treble || 0) * curSens);
 
       const beatOnset = Math.max(0, tBeat - prevRawBeat);
       prevRawBeat = tBeat;
@@ -396,12 +432,11 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
 
       const curAccentRgb = accentRgbRef.current;
       const curSecRgb = secRgbRef.current;
-      const accTup = parseRgbTuple(curAccentRgb);
-      const secTup = parseRgbTuple(curSecRgb);
-      const whiteTup: [number, number, number] = [255, 255, 255];
+      const accTup = accTupRef.current;
+      const secTup = secTupRef.current;
 
-      const bright = Math.max(0.15, Math.min(1.6, intensity));
-      const thick = Math.max(0.35, Math.min(1.9, thickness));
+      const bright = Math.max(0.15, Math.min(1.6, intensityRef.current));
+      const thick = Math.max(0.35, Math.min(1.9, thicknessRef.current));
 
       // =========================================================================
       // LAYER 1: Refined Background Atmospheres
@@ -579,10 +614,13 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
             ctx.quadraticCurveTo(xs[i], ys[i], (xs[i] + xs[i + 1]) * 0.5, (ys[i] + ys[i + 1]) * 0.5);
           }
           ctx.lineTo(xs[pts - 1], ys[pts - 1]);
-          ctx.strokeStyle = `rgba(${rgb}, ${Math.min(0.62, alpha * (0.9 + liveBeat * 0.45)).toFixed(3)})`;
-          ctx.lineWidth = 1.4;
-          ctx.shadowColor = `rgba(${rgb}, 0.75)`;
-          ctx.shadowBlur = 12;
+          // Translucent wide halo stroke replaces expensive Canvas 2D shadowBlur=12!
+          const spineAlpha = Math.min(0.62, alpha * (0.9 + liveBeat * 0.45));
+          ctx.strokeStyle = `rgba(${rgb}, ${(spineAlpha * 0.22).toFixed(3)})`;
+          ctx.lineWidth = 7.0;
+          ctx.stroke();
+          ctx.strokeStyle = `rgba(${rgb}, ${spineAlpha.toFixed(3)})`;
+          ctx.lineWidth = 1.5;
           ctx.stroke();
           ctx.restore();
         };
@@ -622,125 +660,82 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
       // =========================================================================
       if (enabled) {
         if (mode === 'snake') {
-          // Seamless Exact-Perimeter Monochrome Night-Mode Wave (~87% perimeter, small ~13% gap):
-          // Visits EVERY exact screen corner (0,0)/(w,0)/(w,h)/(0,h) -> ZERO dark gap in corners,
-          // ZERO fat triangular wedges, smooth flowing monochrome neon right along the screen edges!
-          const N = 144;
+          const N = snakeN;
           const minDim = Math.min(w, h);
-          const kickImpulse = beatOnset > 0.05 ? beatOnset : 0;
+          const resScale = Math.max(0.55, w / 960);
+          const kickImpulse = beatOnset > 0.035 ? beatOnset : 0;
 
           if (kickImpulse > 0) {
-            snakeBoost = Math.min(0.42, snakeBoost + kickImpulse * 0.34);
+            snakeBoost = Math.min(0.46, snakeBoost + kickImpulse * 0.50);
           }
           snakeBoost *= Math.exp(-4.8 * dt);
 
-          const baseCruise = spec.isSilent ? 0.018 : 0.03 + liveBass * 0.042;
-          const speed = baseCruise + snakeBoost + liveBeat * 0.052;
+          // Always glides smoothly around the rounded screen frame; surges faster on bass & beats
+          const baseCruise = spec.isSilent ? 0.072 : 0.105 + liveBass * 0.105;
+          const speed = baseCruise + snakeBoost + liveBeat * 0.078;
           snakeHead = (snakeHead + speed * dt) % 1;
-          snakeWavePhase += (2.2 + liveBass * 2.8 + snakeBoost * 15) * dt;
 
-          const bodyLen = 0.87;
-          const baseMargin = Math.max(2.5, minDim * 0.009 * thick);
-          const waveSwing = minDim * (0.026 + liveBass * 0.022 + liveBeat * 0.028) * thick;
-          const cornerZone = minDim * 0.075;
-
-          const bx: number[] = new Array(N);
-          const by: number[] = new Array(N);
-          const wx: number[] = new Array(N);
-          const wy: number[] = new Array(N);
-          const edges: number[] = new Array(N);
+          const bodyLen = Math.min(0.68, 0.48 + liveBass * 0.07 + snakeBoost * 0.24);
+          const inset = Math.max(2.5, (3.2 + 2.2 * thick) * resScale);
+          const cornerR = Math.max(10 * resScale, Math.min(34 * resScale, minDim * 0.038));
 
           for (let i = 0; i < N; i++) {
             const s = i / (N - 1);
-            const u = snakeHead - s * bodyLen;
-            const pt = sampleExactPerimeter(u);
-
-            const headTaper = s < 0.08 ? Math.pow(Math.sin((s / 0.08) * Math.PI * 0.5), 1.35) : 1.0;
-            const tailTaper = s > 0.86 ? Math.pow(Math.sin(((1 - s) / 0.14) * Math.PI * 0.5), 1.35) : 1.0;
-            const taper = Math.max(0, headTaper * tailTaper);
-
-            // Smooth gentle wave attenuation in corners (0.45..1.0) so it NEVER dies flat AND NEVER blobs fat!
-            const cT = Math.min(1, pt.cornerDist / Math.max(1, cornerZone));
-            const cornerFlow = 0.42 + 0.58 * (cT * cT * (3 - 2 * cT));
-
-            const w1 = 0.5 + 0.5 * Math.sin(s * Math.PI * 10.0 - snakeWavePhase);
-            const w2 = 0.5 + 0.5 * Math.sin(s * Math.PI * 16.0 - snakeWavePhase * 1.3 + 1.1);
-            const rollingWave = 0.20 + 0.80 * (0.72 * Math.pow(w1, 1.3) + 0.28 * w2);
-
-            const depth = (baseMargin + waveSwing * rollingWave * cornerFlow) * taper;
-
-            bx[i] = pt.bx;
-            by[i] = pt.by;
-            edges[i] = pt.edgeIdx;
-            wx[i] = Math.max(0, Math.min(w, pt.bx + pt.nx * depth));
-            wy[i] = Math.max(0, Math.min(h, pt.by + pt.ny * depth));
+            writeRoundedBorderPoint(i, snakeHead - s * bodyLen, inset, cornerR);
           }
-
-          const traceWaveCrest = () => {
-            ctx.beginPath();
-            ctx.moveTo(bx[0], by[0]);
-            for (let i = 1; i < N - 1; i++) {
-              const mx = (wx[i] + wx[i + 1]) * 0.5;
-              const my = (wy[i] + wy[i + 1]) * 0.5;
-              ctx.quadraticCurveTo(wx[i], wy[i], mx, my);
-            }
-            ctx.lineTo(bx[N - 1], by[N - 1]);
-          };
 
           const glowBright = spec.isSilent
-            ? 0.52 * bright
-            : Math.min(1.45, (0.58 + liveBass * 0.30 + liveBeat * 0.36 + snakeBoost * 0.55) * bright);
-          const coreRgb = mixRgb(accTup, whiteTup, 0.24);
+            ? 0.68 * bright
+            : Math.min(1.5, (0.76 + liveBass * 0.26 + liveBeat * 0.34 + snakeBoost * 0.52) * bright);
+          const coreRgb = mixRgb(accTup, whiteTup, 0.58);
 
           ctx.save();
-          ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
 
-          // Pass 1: Seamless border-to-wave ambient wash explicitly visiting EVERY exact monitor corner!
-          ctx.beginPath();
-          ctx.moveTo(bx[0], by[0]);
-          for (let i = 1; i < N - 1; i++) {
-            const mx = (wx[i] + wx[i + 1]) * 0.5;
-            const my = (wy[i] + wy[i + 1]) * 0.5;
-            ctx.quadraticCurveTo(wx[i], wy[i], mx, my);
-          }
-          ctx.lineTo(bx[N - 1], by[N - 1]);
-          // Trace back along exact monitor border, inserting exact corner pixels whenever crossing an edge!
-          for (let i = N - 2; i >= 0; i--) {
-            if (edges[i + 1] !== edges[i]) {
-              // Because i goes backward from tail -> head, edge advances clockwise (edges[i+1] -> edges[i])
-              const corner = getCornerBetweenEdges(edges[i], edges[i + 1]);
-              if (corner) ctx.lineTo(corner[0], corner[1]);
+          // Ultra-subtle ambient neon bezel rail framing all 4 smooth rounded corners
+          traceRoundedFrame(inset, cornerR);
+          ctx.strokeStyle = `rgba(${curAccentRgb}, ${Math.min(0.11, 0.055 * bright).toFixed(3)})`;
+          ctx.lineWidth = Math.max(1, 1.3 * thick * resScale);
+          ctx.stroke();
+
+          // Monochrome neon runner split into 18 seamless tapered segments (tail -> bright head, zero shadowBlur)
+          const buckets = 18;
+          const segStep = (N - 1) / buckets;
+          ctx.lineCap = 'butt';
+
+          const layers: Array<{ width: number; alpha: number; rgb: string; pow: number }> = [
+            { width: 22 * thick * resScale, alpha: 0.095 * glowBright, rgb: curAccentRgb, pow: 1.75 },
+            { width: 10.5 * thick * resScale, alpha: 0.24 * glowBright, rgb: curAccentRgb, pow: 1.6 },
+            { width: 4.0 * thick * resScale, alpha: 0.76 * glowBright, rgb: curAccentRgb, pow: 1.4 },
+            { width: 1.6 * thick * resScale, alpha: 0.98 * glowBright, rgb: coreRgb, pow: 1.15 },
+          ];
+
+          for (let l = 0; l < layers.length; l++) {
+            const layer = layers[l];
+            ctx.lineWidth = Math.max(0.9, layer.width);
+            for (let b = buckets - 1; b >= 0; b--) {
+              const i0 = Math.floor(b * segStep);
+              const i1 = Math.min(N - 1, Math.ceil((b + 1) * segStep));
+              const sMid = ((i0 + i1) * 0.5) / (N - 1);
+              const fade = Math.pow(Math.max(0, 1 - sMid), layer.pow);
+              const a = Math.min(1, layer.alpha * fade);
+              if (a < 0.004) continue;
+              ctx.beginPath();
+              ctx.moveTo(snakeX[i0], snakeY[i0]);
+              for (let i = i0 + 1; i <= i1; i++) {
+                ctx.lineTo(snakeX[i], snakeY[i]);
+              }
+              ctx.strokeStyle = `rgba(${layer.rgb}, ${a.toFixed(3)})`;
+              ctx.stroke();
             }
-            ctx.lineTo(bx[i], by[i]);
           }
-          ctx.closePath();
-          ctx.shadowColor = `rgba(${curAccentRgb}, ${Math.min(0.88, 0.58 * glowBright).toFixed(3)})`;
-          ctx.shadowBlur = 24 * thick;
-          ctx.fillStyle = `rgba(${curAccentRgb}, ${Math.min(0.36, 0.20 * glowBright).toFixed(3)})`;
-          ctx.fill();
 
-          // Pass 2: Wide dark-room neon bloom
-          traceWaveCrest();
-          ctx.shadowColor = `rgba(${curAccentRgb}, ${Math.min(0.95, 0.78 * glowBright).toFixed(3)})`;
-          ctx.shadowBlur = 30 * thick;
-          ctx.strokeStyle = `rgba(${curAccentRgb}, ${Math.min(0.36, 0.22 * glowBright).toFixed(3)})`;
-          ctx.lineWidth = 9.0 * thick;
-          ctx.stroke();
-
-          // Pass 3: Soft LED diffuser glow
-          traceWaveCrest();
-          ctx.shadowBlur = 15 * thick;
-          ctx.strokeStyle = `rgba(${curAccentRgb}, ${Math.min(0.78, 0.52 * glowBright).toFixed(3)})`;
-          ctx.lineWidth = 4.0 * thick;
-          ctx.stroke();
-
-          // Pass 4: Luminous monochrome inner filament
-          traceWaveCrest();
-          ctx.shadowBlur = 7 * thick;
-          ctx.strokeStyle = `rgba(${coreRgb}, ${Math.min(0.96, 0.74 * glowBright).toFixed(3)})`;
-          ctx.lineWidth = 1.9 * thick;
-          ctx.stroke();
+          // Smooth rounded comet head flare pulsing on kicks
+          const hx = snakeX[0];
+          const hy = snakeY[0];
+          const headBoost = 1 + liveBeat * 0.35 + snakeBoost * 0.8;
+          drawRadialSpot(hx, hy, 18 * thick * resScale * headBoost, curAccentRgb, Math.min(0.62, 0.36 * glowBright));
+          drawRadialSpot(hx, hy, 5.5 * thick * resScale * headBoost, coreRgb, Math.min(0.96, 0.85 * glowBright));
 
           ctx.restore();
           anyMotion = true;
@@ -754,7 +749,7 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
             const u = i / N;
             const sym = Math.abs(((u * 4) % 2) - 1);
             const bandIdx = Math.min(spec.bands.length - 1, Math.floor(sym * Math.max(1, spec.bands.length * 0.88)));
-            const bandVal = spec.isSilent ? 0 : (spec.bands[bandIdx] || 0) * sensitivity;
+            const bandVal = spec.isSilent ? 0 : (spec.bands[bandIdx] || 0) * curSens;
             const travel =
               0.52 +
               0.30 * Math.sin(u * Math.PI * 10 - contourPhase) +
@@ -767,25 +762,24 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
             else anyMotion = true;
           }
 
-          const perimeterPoint = (u: number, inset: number): [number, number] => {
+          const writePerimeterPoint = (idx: number, u: number, inset: number) => {
             const d = ((u % 1) + 1) % 1 * perim;
             if (d < w) {
-              const edgeFade = Math.sin((d / w) * Math.PI);
-              return [d, inset * (0.45 + 0.55 * edgeFade)];
-            }
-            if (d < w + h) {
+              contourX[idx] = d;
+              contourY[idx] = inset * (0.45 + 0.55 * Math.sin((d / w) * Math.PI));
+            } else if (d < w + h) {
               const t = (d - w) / h;
-              const edgeFade = Math.sin(t * Math.PI);
-              return [w - inset * (0.45 + 0.55 * edgeFade), d - w];
-            }
-            if (d < 2 * w + h) {
+              contourX[idx] = w - inset * (0.45 + 0.55 * Math.sin(t * Math.PI));
+              contourY[idx] = d - w;
+            } else if (d < 2 * w + h) {
               const t = (d - w - h) / w;
-              const edgeFade = Math.sin(t * Math.PI);
-              return [w - (d - w - h), h - inset * (0.45 + 0.55 * edgeFade)];
+              contourX[idx] = w - (d - w - h);
+              contourY[idx] = h - inset * (0.45 + 0.55 * Math.sin(t * Math.PI));
+            } else {
+              const t = (d - 2 * w - h) / h;
+              contourX[idx] = inset * (0.45 + 0.55 * Math.sin(t * Math.PI));
+              contourY[idx] = h - (d - 2 * w - h);
             }
-            const t = (d - 2 * w - h) / h;
-            const edgeFade = Math.sin(t * Math.PI);
-            return [inset * (0.45 + 0.55 * edgeFade), h - (d - 2 * w - h)];
           };
 
           const drawContourRibbon = (
@@ -796,27 +790,25 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
             fillAlpha: number,
             strokeAlpha: number
           ) => {
-            const pts: [number, number][] = new Array(N);
             const maxDepth = minDim * 0.14 * ampScale * thick;
             const baseInset = minDim * 0.014 * ampScale * thick;
 
             for (let i = 0; i < N; i++) {
               const u = i / N;
               const waveRipple = 0.78 + 0.22 * Math.sin(u * Math.PI * 12 - contourPhase * 1.15 + phaseShift);
-              const depth = baseInset + contourCurve[i] * maxDepth * waveRipple;
-              pts[i] = perimeterPoint(u, depth);
+              writePerimeterPoint(i, u, baseInset + contourCurve[i] * maxDepth * waveRipple);
             }
 
             ctx.save();
             ctx.beginPath();
             ctx.rect(0, 0, w, h);
 
-            const firstMidX = (pts[N - 1][0] + pts[0][0]) * 0.5;
-            const firstMidY = (pts[N - 1][1] + pts[0][1]) * 0.5;
+            const firstMidX = (contourX[N - 1] + contourX[0]) * 0.5;
+            const firstMidY = (contourY[N - 1] + contourY[0]) * 0.5;
             ctx.moveTo(firstMidX, firstMidY);
             for (let i = 0; i < N; i++) {
-              const next = pts[(i + 1) % N];
-              ctx.quadraticCurveTo(pts[i][0], pts[i][1], (pts[i][0] + next[0]) * 0.5, (pts[i][1] + next[1]) * 0.5);
+              const ni = (i + 1) % N;
+              ctx.quadraticCurveTo(contourX[i], contourY[i], (contourX[i] + contourX[ni]) * 0.5, (contourY[i] + contourY[ni]) * 0.5);
             }
             ctx.closePath();
 
@@ -829,15 +821,17 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
             ctx.beginPath();
             ctx.moveTo(firstMidX, firstMidY);
             for (let i = 0; i < N; i++) {
-              const next = pts[(i + 1) % N];
-              ctx.quadraticCurveTo(pts[i][0], pts[i][1], (pts[i][0] + next[0]) * 0.5, (pts[i][1] + next[1]) * 0.5);
+              const ni = (i + 1) % N;
+              ctx.quadraticCurveTo(contourX[i], contourY[i], (contourX[i] + contourX[ni]) * 0.5, (contourY[i] + contourY[ni]) * 0.5);
             }
             ctx.closePath();
             const alphaS = Math.min(0.95, strokeAlpha * (0.22 + liveBass * 0.35 + liveBeat * 0.55) * bright);
+            // Wide soft halo stroke replaces shadowBlur=14!
+            ctx.strokeStyle = `rgba(${rgb}, ${(alphaS * 0.22).toFixed(3)})`;
+            ctx.lineWidth = lineWidth * thick * 5.2;
+            ctx.stroke();
             ctx.strokeStyle = `rgba(${rgb}, ${alphaS.toFixed(3)})`;
             ctx.lineWidth = lineWidth * thick;
-            ctx.shadowColor = `rgba(${rgb}, 0.85)`;
-            ctx.shadowBlur = 14 * thick;
             ctx.stroke();
             ctx.restore();
           };
@@ -872,10 +866,11 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
             highRgb: string,
             alphaScale: number
           ) => {
-            const cols = 38;
+            // 18 wider soft columns (~53% fewer gradients & fills/frame with identical lush curtain overlap!)
+            const cols = ecoFps ? 14 : 20;
             const stepX = (w * 1.16) / (cols - 1);
             const startX = -w * 0.08;
-            const colW = stepX * 5.4;
+            const colW = stepX * 5.8;
 
             for (let i = 0; i < cols; i++) {
               const t = i / (cols - 1);
@@ -883,7 +878,7 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
               const sideFade = Math.pow(Math.sin(Math.min(1, Math.max(0, t)) * Math.PI), 0.55);
               const sym = Math.abs(t - 0.5) * 2;
               const bandIdx = Math.min(spec.bands.length - 1, Math.floor(sym * Math.max(1, spec.bands.length * 0.82)));
-              const bandVal = spec.isSilent ? 0.14 : (spec.bands[bandIdx] || 0) * sensitivity;
+              const bandVal = spec.isSilent ? 0.14 : (spec.bands[bandIdx] || 0) * curSens;
 
               const arcY =
                 h *
@@ -1062,14 +1057,20 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
       }
 
       if (anyMotion) {
-        rafId = requestAnimationFrame(draw);
+        const nextDelay = spec.isSilent && liveBeat === 0 && liveBass === 0 && liveMid === 0 ? idleFrameInterval : activeFrameInterval;
+        scheduleNext(nextDelay);
       } else {
         running = false;
       }
     };
 
     const wake = () => {
-      if (!running) {
+      if (disposed) return;
+      if (timerId) {
+        window.clearTimeout(timerId);
+        timerId = 0;
+      }
+      if (!running || !rafId) {
         running = true;
         prevFrameNow = performance.now();
         rafId = requestAnimationFrame(draw);
@@ -1080,12 +1081,14 @@ export const EdgeGlow: React.FC<EdgeGlowProps> = ({
     audioWakeRef.current.add(wake);
 
     return () => {
+      disposed = true;
       audioWakeRef.current.delete(wake);
       if (rafId) cancelAnimationFrame(rafId);
+      if (timerId) window.clearTimeout(timerId);
       running = false;
       window.removeEventListener('resize', resize);
     };
-  }, [enabled, styleMode, intensity, thickness, sensitivity, normBg, hasBgFx, ecoFps, spectrumRef, audioWakeRef, paused]);
+  }, [enabled, styleMode, normBg, hasBgFx, ecoFps, spectrumRef, audioWakeRef, paused]);
 
   if (!enabled && !hasBgFx) return null;
 

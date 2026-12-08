@@ -102,30 +102,6 @@ public sealed class MediaSessionSummaryDto
     public bool IsActive { get; set; }
 }
 
-public sealed class AudioSpectrumDto
-{
-    [JsonPropertyName("bands")]
-    public float[] Bands { get; set; } = Array.Empty<float>();
-
-    [JsonPropertyName("bass")]
-    public float Bass { get; set; }
-
-    [JsonPropertyName("beat")]
-    public float Beat { get; set; }
-
-    [JsonPropertyName("mid")]
-    public float Mid { get; set; }
-
-    [JsonPropertyName("treble")]
-    public float Treble { get; set; }
-
-    [JsonPropertyName("peak")]
-    public float Peak { get; set; }
-
-    [JsonPropertyName("isSilent")]
-    public bool IsSilent { get; set; }
-}
-
 public sealed class LyricsWordDto
 {
     [JsonPropertyName("timeMs")]
@@ -151,6 +127,9 @@ public sealed class LyricsLineDto
 
     [JsonPropertyName("words")]
     public List<LyricsWordDto> Words { get; set; } = new();
+
+    [JsonPropertyName("aiAligned")]
+    public bool? AiAligned { get; set; }
 }
 
 public sealed class LyricsPayloadDto
@@ -282,7 +261,7 @@ public sealed class BrowserMediaUpdateDto
     public string Site { get; set; } = "browser";
 
     [JsonPropertyName("appName")]
-    public string AppName { get; set; } = "Браузер";
+    public string AppName { get; set; } = "Browser";
 
     [JsonPropertyName("videoId")]
     public string VideoId { get; set; } = "";
@@ -322,4 +301,16 @@ public sealed class BrowserMediaUpdateDto
 
     [JsonPropertyName("sentAtUnixMs")]
     public long SentAtUnixMs { get; set; }
+
+    [JsonPropertyName("audible")]
+    public bool? Audible { get; set; }
+
+    [JsonPropertyName("tabId")]
+    public int TabId { get; set; }
+
+    [JsonPropertyName("isRemoteConnect")]
+    public bool IsRemoteConnect { get; set; }
+
+    [JsonPropertyName("seq")]
+    public long Seq { get; set; }
 }

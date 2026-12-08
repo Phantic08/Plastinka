@@ -1,6 +1,6 @@
 import React from 'react';
 import type { LyricsPayload, LyricsWordMode } from '../types/aura';
-import { findActiveLyricIndex } from '../utils/lyricsSync';
+import { findActiveLyricIndex, getInstrumentalBreakState } from '../utils/lyricsSync';
 import { LyricWords } from './LyricWords';
 
 interface KineticLyricsProps {
@@ -122,17 +122,9 @@ export const KineticLyrics: React.FC<KineticLyricsProps> = ({
         : null;
 
   // Stay on the note right up until findActiveLyricIndex advances to nextLine — zero flash, zero jump!
-  const isBeforeIntro = activeIdx < 0 && lines.length > 0;
-  const isLongBreak =
-    currentLine !== null &&
-    nextLine !== null &&
-    nextLine.timeMs - currentLine.endMs >= 3200 &&
-    positionMs > currentLine.endMs + 450;
-  const isOutroSilence =
-    currentLine !== null &&
-    nextLine === null &&
-    positionMs > currentLine.endMs + 1400;
-  const showInstrumentalNote = isBeforeIntro || isLongBreak || isOutroSilence;
+  const showInstrumentalNote =
+    (activeIdx < 0 && lines.length > 0) ||
+    getInstrumentalBreakState(lines, activeIdx, positionMs).isBreak;
 
   return (
     <div
@@ -216,6 +208,7 @@ export const KineticLyrics: React.FC<KineticLyricsProps> = ({
               accentRgb={accentRgb}
               dimAlpha={0.22}
               glowStrength={1}
+              nextLineTimeMs={nextLine?.timeMs}
             />
           </div>
         )}

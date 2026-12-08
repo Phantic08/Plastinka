@@ -5,48 +5,62 @@ using Plastinka.Host.Native;
 namespace Plastinka.Host.Services;
 
 /// <summary>
-/// Samples CPU & RAM utilization and detects fullscreen games/apps for 0% GPU/CPU Auto-Pause mode.
+/// Samples CPU & RAM utilization (only when enabled) and detects per-monitor occlusion
+/// (D3D exclusive fullscreen, borderless fullscreen, and maximized opaque windows)
+/// so hidden wallpaper surfaces on dual monitors pause at 0% GPU/CPU.
 /// </summary>
 public sealed class SystemMonitorService : IDisposable
 {
     private readonly System.Threading.Timer _timer;
     private long _prevIdle, _prevKernel, _prevUser;
     private bool _hasBaseline;
-    private bool _autoPauseEnabled = true;
-    private bool _lastPausedState;
+    private volatile bool _autoPauseEnabled = true;
+    private volatile bool _statsEnabled;
+    private HashSet<string> _lastOccluded = new(StringComparer.OrdinalIgnoreCase);
 
     public event Action<SystemStatsDto>? StatsUpdated;
-    public event Action<bool>? FullscreenPauseChanged;
+    public event Action<IReadOnlySet<string>>? OccludedMonitorsChanged;
 
     public SystemMonitorService()
     {
         _timer = new System.Threading.Timer(_ =>
         {
             try { Sample(); } catch { }
-        }, null, 1500, 1500);
+        }, null, 1200, 1200);
     }
 
     public void SetAutoPauseEnabled(bool enabled)
     {
         _autoPauseEnabled = enabled;
-        if (!enabled && _lastPausedState)
+        if (!enabled && _lastOccluded.Count > 0)
         {
-            _lastPausedState = false;
-            FullscreenPauseChanged?.Invoke(false);
+            _lastOccluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            OccludedMonitorsChanged?.Invoke(_lastOccluded);
         }
+    }
+
+    public void SetStatsEnabled(bool enabled)
+    {
+        _statsEnabled = enabled;
     }
 
     private void Sample()
     {
+        var occluded = _autoPauseEnabled
+            ? DetectOccludedMonitors()
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (!occluded.SetEquals(_lastOccluded))
+        {
+            _lastOccluded = occluded;
+            OccludedMonitorsChanged?.Invoke(occluded);
+        }
+
+        if (!_statsEnabled)
+            return;
+
         int cpu = SampleCpuPercent();
         var (ramPct, usedGb, totalGb) = SampleMemory();
-        bool isFullscreen = _autoPauseEnabled && DetectFullscreenForeignApp();
-
-        if (isFullscreen != _lastPausedState)
-        {
-            _lastPausedState = isFullscreen;
-            FullscreenPauseChanged?.Invoke(isFullscreen);
-        }
 
         StatsUpdated?.Invoke(new SystemStatsDto
         {
@@ -54,7 +68,7 @@ public sealed class SystemMonitorService : IDisposable
             RamPercent = ramPct,
             RamUsedGb = Math.Round(usedGb, 1),
             RamTotalGb = Math.Round(totalGb, 1),
-            IsPausedForFullscreen = isFullscreen
+            IsPausedForFullscreen = occluded.Count > 0
         });
     }
 
@@ -98,38 +112,84 @@ public sealed class SystemMonitorService : IDisposable
         return ((int)mem.dwMemoryLoad, usedGb, totalGb);
     }
 
-    private static bool DetectFullscreenForeignApp()
+    private static HashSet<string> DetectOccludedMonitors()
     {
-        // Fast check for D3D exclusive fullscreen games (QUNS_RUNNING_D3D_FULL_SCREEN = 3)
+        var screens = Screen.AllScreens;
+        var occluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (screens.Length == 0) return occluded;
+
+        // D3D exclusive fullscreen game: pause ALL monitors to free GPU/VRAM for the game
         if (Win32Interop.SHQueryUserNotificationState(out int state) == 0 && state == 3)
-            return true;
+        {
+            foreach (var s in screens) occluded.Add(s.DeviceName);
+            return occluded;
+        }
 
-        var fg = Win32Interop.GetForegroundWindow();
-        if (fg == IntPtr.Zero || !Win32Interop.IsWindowVisible(fg)) return false;
+        uint selfPid = (uint)Environment.ProcessId;
+        Win32Interop.EnumWindows((hwnd, _) =>
+        {
+            if (occluded.Count >= screens.Length)
+                return false;
 
-        // Never pause when user is interacting with Plastinka itself or Windows Desktop/Shell/Overlays
-        Win32Interop.GetWindowThreadProcessId(fg, out uint pid);
-        if (pid == (uint)Environment.ProcessId) return false;
+            if (!Win32Interop.IsWindowVisible(hwnd) || Win32Interop.IsIconic(hwnd))
+                return true;
 
-        // Ignore transparent/tool overlay windows (NVIDIA overlay, GameBar, tooltips)
-        var exStyle = (uint)Win32Interop.GetWindowLongPtr(fg, Win32Interop.GWL_EXSTYLE).ToInt64();
-        if ((exStyle & (Win32Interop.WS_EX_TOOLWINDOW | Win32Interop.WS_EX_TRANSPARENT)) != 0)
-            return false;
+            Win32Interop.GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid == selfPid || pid == 0)
+                return true;
 
-        var cls = Win32Interop.GetWindowClassName(fg);
-        if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "SHELLDLL_DefView" or "Windows.UI.Core.CoreWindow")
-            return false;
+            // Skip DWM-cloaked windows (suspended UWP apps & windows on other virtual desktops)
+            if (Win32Interop.DwmGetWindowAttribute(hwnd, Win32Interop.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+                return true;
 
-        if (!Win32Interop.GetWindowRect(fg, out var rect)) return false;
+            uint exStyle = (uint)Win32Interop.GetWindowLongPtr(hwnd, Win32Interop.GWL_EXSTYLE).ToInt64();
+            if ((exStyle & (Win32Interop.WS_EX_TOOLWINDOW | Win32Interop.WS_EX_TRANSPARENT)) != 0)
+                return true;
 
-        var screen = Screen.FromHandle(fg);
-        // True borderless fullscreen coverage on that monitor
-        bool coversFull = rect.Left <= screen.Bounds.Left + 2
-            && rect.Top <= screen.Bounds.Top + 2
-            && rect.Right >= screen.Bounds.Right - 2
-            && rect.Bottom >= screen.Bounds.Bottom - 2;
+            // Skip semi-transparent overlays (e.g. NVIDIA overlay, GameBar, translucent widgets)
+            if ((exStyle & Win32Interop.WS_EX_LAYERED) != 0 &&
+                Win32Interop.GetLayeredWindowAttributes(hwnd, out uint _, out byte alpha, out uint flags) &&
+                (flags & Win32Interop.LWA_ALPHA) != 0 &&
+                alpha < 220)
+            {
+                return true;
+            }
 
-        return coversFull;
+            if (!Win32Interop.GetWindowRect(hwnd, out var rect) || rect.Width < 320 || rect.Height < 200)
+                return true;
+
+            var cls = Win32Interop.GetWindowClassName(hwnd);
+            if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"
+                or "SHELLDLL_DefView" or "Windows.UI.Core.CoreWindow" or "EdgeUiInputTopWndClass"
+                or "NativeHWNDHost" or "DummyDWMListenerWindow")
+            {
+                return true;
+            }
+
+            foreach (var s in screens)
+            {
+                if (occluded.Contains(s.DeviceName)) continue;
+
+                var wa = s.WorkingArea;
+                long waArea = (long)Math.Max(1, wa.Width) * Math.Max(1, wa.Height);
+                int ix0 = Math.Max(rect.Left, wa.Left);
+                int iy0 = Math.Max(rect.Top, wa.Top);
+                int ix1 = Math.Min(rect.Right, wa.Right);
+                int iy1 = Math.Min(rect.Bottom, wa.Bottom);
+                if (ix1 > ix0 && iy1 > iy0)
+                {
+                    long inter = (long)(ix1 - ix0) * (iy1 - iy0);
+                    if (inter * 100 >= waArea * 96)
+                    {
+                        occluded.Add(s.DeviceName);
+                    }
+                }
+            }
+
+            return occluded.Count < screens.Length;
+        }, IntPtr.Zero);
+
+        return occluded;
     }
 
     public void Dispose()

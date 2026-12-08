@@ -11,12 +11,10 @@ using Plastinka.Host.Models;
 namespace Plastinka.Host.Services;
 
 /// <summary>
-/// LyricsService v3 — Rebuilt from scratch for rock-solid accuracy:
+/// LyricsService v21 — Accurate multi-provider lyrics engine:
 /// - Strict title + artist + duration validation on EVERY provider (never loads a wrong song!)
-/// - Parallel race across LRCLIB Exact, LRCLIB Search, NetEase (strictly verified), and Lyrics.ovh
-/// - Honest synced vs unsynced distinction: NEVER fakes broken character-count timestamps!
-///   Real synced LRC highlights accurately; plain lyrics open as clean scrollable text!
-/// - Cache version prefix `v3_` automatically ignores any old inaccurate cache entries.
+/// - Parallel race across Apple Music TTML, QQ/Kugou/NetEase, LRCLIB, and Lyrics.ovh
+/// - Cache version prefix `v21_` automatically prunes obsolete older cache entries in the background.
 /// </summary>
 public sealed class LyricsService
 {
@@ -72,10 +70,6 @@ public sealed class LyricsService
         @"\s*[\(\[]\s*(feat\.?|ft\.?|featuring|prod\.?|slowed|reverb|sped\s*up|nightcore|remix|edit|version|acoustic|live|radio\s*edit|bass\s*boosted|clean|explicit|official|lyrics?|audio|аудио|видео|клип|премьера|текст|video|hd|4k|mv|remaster|20\d\d)[^\)\]]*[\)\]]",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    private static readonly Regex SpeedAlteredRegex = new(
-        @"\b(slowed|sped\s*up|nightcore|chopped|screwed|reverb(ed)?)\b|s\s*l\s*o\s*w\s*e\s*d",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
     private static readonly Regex FeatTailRegex = new(
         @"\s+(feat\.?|ft\.?|featuring|prod\.?\s*by)\s+.*$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -118,6 +112,24 @@ public sealed class LyricsService
         _cacheDir = Path.Combine(dataDir, "lyrics_cache");
         Directory.CreateDirectory(_cacheDir);
         _ytDlpPath = ytDlpPath;
+
+        // Lazily prune obsolete pre-v21 / pre-v19_ai cache files in background so disk stays clean
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                foreach (var path in Directory.EnumerateFiles(_cacheDir, "*.json"))
+                {
+                    var name = Path.GetFileName(path);
+                    if (!name.StartsWith("v21_", StringComparison.OrdinalIgnoreCase) &&
+                        !name.StartsWith("v19_ai_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { File.Delete(path); } catch { }
+                    }
+                }
+            }
+            catch { }
+        });
     }
 
     public async Task<LyricsPayloadDto> GetLyricsAsync(
@@ -133,7 +145,7 @@ public sealed class LyricsService
         if (string.IsNullOrWhiteSpace(rawTitle) || IsNonSongPlaceholder(rawTitle, rawArtist))
             return new LyricsPayloadDto { TrackKey = trackKey, Found = false };
 
-        var cacheFile = Path.Combine(_cacheDir, "v16_" + HashKey(trackKey) + ".json");
+        var cacheFile = Path.Combine(_cacheDir, "v21_" + HashKey(trackKey) + ".json");
         if (!bypassCache)
         {
             try
@@ -190,7 +202,7 @@ public sealed class LyricsService
                 bestRemixPlain.Synced = false;
                 bestRemixPlain.HasWordTiming = false;
                 bestRemixPlain.Lines = new List<LyricsLineDto>();
-                bestRemixPlain.Source = "Ремикс (без таймкодов)";
+                bestRemixPlain.Source = "Remix (unsynced)";
                 return SaveAndReturn(cacheFile, bestRemixPlain);
             }
             return new LyricsPayloadDto { TrackKey = trackKey, Found = false };
@@ -226,11 +238,11 @@ public sealed class LyricsService
         while (pending.Count > 0)
         {
             // Fast line-synced lyrics are already visible on screen via onEarlyResult — give studio word-sync
-            // providers (Apple TTML / LyricsPlus / Kugou) up to 3.2s to finish and upgrade before caching!
+            // providers (Apple TTML / LyricsPlus ~0.4s / Kugou) up to 1.5s to finish and upgrade before caching!
             int waitBudget = bestLineSynced is not null
-                ? Math.Max(100, 3200 - (int)(Environment.TickCount64 - raceStart))
-                : 4000;
-            if (bestLineSynced is not null && Environment.TickCount64 - raceStart >= 3200)
+                ? Math.Max(80, 1500 - (int)(Environment.TickCount64 - raceStart))
+                : 3500;
+            if (bestLineSynced is not null && Environment.TickCount64 - raceStart >= 1500)
                 break;
 
             var delayTask = Task.Delay(waitBudget);
@@ -244,18 +256,28 @@ public sealed class LyricsService
                 try { res = await doneTask; } catch { }
                 if (res is not { Found: true }) continue;
 
-                // 1. Apple Music TTML word-sync -> ULTIMATE GOLD STANDARD, return IMMEDIATELY!
-                if (doneTask == appleTtmlTask && res.Synced && res.HasWordTiming && res.Lines.Count >= 3)
+                // 1. Apple Music TTML / LyricsPlus (Apple Word) -> ULTIMATE GOLD STANDARD, return IMMEDIATELY!
+                if ((doneTask == appleTtmlTask || doneTask == lyricsPlusTask) && res.Synced && res.HasWordTiming && res.Lines.Count >= 3)
                     return SaveAndReturn(cacheFile, res);
 
-                // 2. Other true word-by-word karaoke (LyricsPlus/QQ/Kugou/NetEase):
-                //    Give Apple TTML up to 1.8s to finish first so a slightly faster Kugou Chinese-master track
-                //    NEVER beats Apple Music's international studio master (e.g. Another Love +2.0s Kugou lag)!
+                // 2. Other true word-by-word karaoke (Kugou/NetEase):
+                //    Give live Apple Music Word (`lyricsPlusTask` + `appleTtmlTask`) up to 1.8s to finish first
+                //    so a Chinese-master Kugou track NEVER beats Apple Music's studio international master!
                 if (res.Synced && res.HasWordTiming && res.Lines.Count >= 3)
                 {
+                    if (!lyricsPlusTask.IsCompleted)
+                    {
+                        var lpCheck = await Task.WhenAny(lyricsPlusTask, Task.Delay(1800));
+                        if (lpCheck == lyricsPlusTask)
+                        {
+                            var lpRes = await lyricsPlusTask;
+                            if (lpRes is { Found: true, Synced: true, HasWordTiming: true, Lines.Count: >= 3 })
+                                return SaveAndReturn(cacheFile, lpRes);
+                        }
+                    }
                     if (!appleTtmlTask.IsCompleted)
                     {
-                        var appleCheck = await Task.WhenAny(appleTtmlTask, Task.Delay(1800));
+                        var appleCheck = await Task.WhenAny(appleTtmlTask, Task.Delay(600));
                         if (appleCheck == appleTtmlTask)
                         {
                             var aRes = await appleTtmlTask;
@@ -304,8 +326,8 @@ public sealed class LyricsService
 
         var completedAll = new[]
         {
-            CompletedOrNull(appleTtmlTask),
             CompletedOrNull(lyricsPlusTask),
+            CompletedOrNull(appleTtmlTask),
             CompletedOrNull(neteaseTask),
             CompletedOrNull(kugouTask),
             CompletedOrNull(exactTask),
@@ -356,7 +378,7 @@ public sealed class LyricsService
                     basePlain.Synced = false;
                     basePlain.HasWordTiming = false;
                     basePlain.Lines = new List<LyricsLineDto>();
-                    basePlain.Source = "Другая версия (без таймкодов)";
+                    basePlain.Source = "Alternate version (unsynced)";
                     return SaveAndReturn(cacheFile, basePlain);
                 }
             }
@@ -367,7 +389,7 @@ public sealed class LyricsService
             bestPlain.Synced = false;
             bestPlain.HasWordTiming = false;
             bestPlain.Lines = new List<LyricsLineDto>();
-            bestPlain.Source = string.IsNullOrEmpty(bestPlain.Source) ? "Без таймкодов" : $"{bestPlain.Source} (без таймкодов)";
+            bestPlain.Source = string.IsNullOrEmpty(bestPlain.Source) ? "Unsynced" : $"{bestPlain.Source} (unsynced)";
             return SaveAndReturn(cacheFile, bestPlain);
         }
 
@@ -406,23 +428,36 @@ public sealed class LyricsService
             return sb.ToString();
         }
 
-        var refMap = new Dictionary<string, double>(StringComparer.Ordinal);
+        // Store ALL occurrences per normalized line so repeated choruses match their CLOSEST timestamp!
+        var refMap = new Dictionary<string, List<double>>(StringComparer.Ordinal);
         foreach (var rl in lrcRef.Lines)
         {
             var k = LineKey(rl.Text);
-            if (k.Length >= 6 && !refMap.ContainsKey(k))
-                refMap[k] = rl.TimeMs;
+            if (k.Length >= 6)
+            {
+                if (!refMap.TryGetValue(k, out var list))
+                {
+                    list = new List<double>(2);
+                    refMap[k] = list;
+                }
+                list.Add(rl.TimeMs);
+            }
         }
 
         var deltas = new List<double>();
         foreach (var wl in wordTrack.Lines)
         {
             var k = LineKey(wl.Text);
-            if (k.Length >= 6 && refMap.TryGetValue(k, out var refMs))
+            if (k.Length >= 6 && refMap.TryGetValue(k, out var times))
             {
-                double d = refMs - wl.TimeMs;
-                if (Math.Abs(d) <= 12_000)
-                    deltas.Add(d);
+                double bestD = double.MaxValue;
+                foreach (var rt in times)
+                {
+                    double d = rt - wl.TimeMs;
+                    if (Math.Abs(d) < Math.Abs(bestD)) bestD = d;
+                }
+                if (Math.Abs(bestD) <= 12_000)
+                    deltas.Add(bestD);
             }
         }
 
@@ -525,8 +560,17 @@ public sealed class LyricsService
             {
                 if (t.Equals(cleaned[^1].Text, StringComparison.OrdinalIgnoreCase))
                     continue;
-                line.TimeMs = cleaned[^1].TimeMs + 160;
-                if (line.EndMs <= line.TimeMs + 250) line.EndMs = line.TimeMs + 500;
+                double delta = (cleaned[^1].TimeMs + 160) - line.TimeMs;
+                line.TimeMs += delta;
+                line.EndMs = Math.Max(line.TimeMs + 320, line.EndMs + delta);
+                if (line.Words is not null)
+                {
+                    foreach (var w in line.Words)
+                    {
+                        w.TimeMs = Math.Round(w.TimeMs + delta, 1);
+                        w.EndMs = Math.Round(w.EndMs + delta, 1);
+                    }
+                }
             }
             cleaned.Add(line);
         }
@@ -547,12 +591,33 @@ public sealed class LyricsService
     {
         if (lines is null || lines.Count == 0) return;
 
+        // 1. Guarantee strict monotonic line start order so no renderer can ever jump to the last line!
+        for (int i = 1; i < lines.Count; i++)
+        {
+            var prev = lines[i - 1];
+            var cur = lines[i];
+            if (cur.TimeMs < prev.TimeMs + 60.0)
+            {
+                double shift = (prev.TimeMs + 60.0) - cur.TimeMs;
+                cur.TimeMs = Math.Round(prev.TimeMs + 60.0, 1);
+                cur.EndMs = Math.Round(Math.Max(cur.TimeMs + 160.0, cur.EndMs + shift), 1);
+                if (cur.Words is not null)
+                {
+                    foreach (var w in cur.Words)
+                    {
+                        w.TimeMs = Math.Round(w.TimeMs + shift, 1);
+                        w.EndMs = Math.Round(w.EndMs + shift, 1);
+                    }
+                }
+            }
+        }
+
         for (int i = 0; i < lines.Count; i++)
         {
             var cur = lines[i];
             if (cur.Words is null || cur.Words.Count == 0) continue;
 
-            // Clamp internal word EndMs overlaps cleanly without moving any word's TimeMs
+            // 2. Clamp internal word EndMs overlaps cleanly without moving any word's TimeMs
             for (int w = 0; w + 1 < cur.Words.Count; w++)
             {
                 double nextWordStart = cur.Words[w + 1].TimeMs;
@@ -565,20 +630,109 @@ public sealed class LyricsService
             if (i + 1 < lines.Count)
             {
                 double nextStart = lines[i + 1].TimeMs;
-                if (nextStart <= cur.TimeMs + 120.0) continue;
+                if (nextStart <= cur.TimeMs + 90.0) continue;
 
-                // Only trim trailing reverb tail past nextStart — NEVER shift TimeMs earlier!
-                double maxFinish = nextStart - 15.0;
-                foreach (var w in cur.Words)
+                double maxFinish = nextStart - 22.0;
+                int wn = cur.Words.Count;
+                double lineSpan = Math.Max(60.0, maxFinish - cur.TimeMs);
+                double minWordDur = Math.Min(105.0, Math.Max(20.0, (lineSpan * 0.72) / wn));
+                var tailWord = cur.Words[wn - 1];
+                double minLastDur = Math.Min(
+                    Math.Min(185.0, Math.Max(125.0, tailWord.Text.Length * 26.0)),
+                    Math.Max(minWordDur, lineSpan * 0.44));
+
+                // Clamp overflowing tails AND rescue any tiny/zero-duration/past-nextStart trailing words
+                // by borrowing spare headroom backwards from preceding stretched words!
+                bool needsBackBorrow = false;
+                for (int wi = 0; wi < wn; wi++)
                 {
-                    if (w.EndMs > maxFinish && w.TimeMs < maxFinish - 45.0)
+                    var w = cur.Words[wi];
+                    double reqDur = wi == wn - 1 ? minLastDur : minWordDur;
+                    if (w.EndMs > maxFinish || w.TimeMs > maxFinish - reqDur || w.EndMs < w.TimeMs + reqDur)
                     {
-                        w.EndMs = Math.Round(maxFinish, 1);
+                        if (w.TimeMs <= maxFinish - reqDur && w.EndMs > maxFinish)
+                            w.EndMs = Math.Round(maxFinish, 1);
+                        else if (wi == wn - 1 && (w.TimeMs > maxFinish - minLastDur || w.EndMs - w.TimeMs < minLastDur - 5.0))
+                            needsBackBorrow = true;
+                        else if (w.TimeMs >= maxFinish - minWordDur || w.EndMs <= w.TimeMs + 25.0)
+                            needsBackBorrow = true;
                     }
                 }
-                if (cur.EndMs > maxFinish && cur.TimeMs < maxFinish - 120.0)
+
+                if (needsBackBorrow)
                 {
+                    var starts = new double[wn];
+                    var ends = new double[wn];
+                    for (int wi = 0; wi < wn; wi++)
+                    {
+                        double reqDur = wi == wn - 1 ? minLastDur : minWordDur;
+                        starts[wi] = Math.Max(cur.TimeMs, cur.Words[wi].TimeMs);
+                        ends[wi] = Math.Max(starts[wi] + reqDur, cur.Words[wi].EndMs);
+                    }
+                    ends[wn - 1] = Math.Min(ends[wn - 1], maxFinish);
+                    for (int wi = wn - 1; wi >= 0; wi--)
+                    {
+                        if (ends[wi] > maxFinish) ends[wi] = maxFinish;
+                        double reqDur = wi == wn - 1 ? minLastDur : minWordDur;
+                        if (starts[wi] > ends[wi] - reqDur)
+                        {
+                            double sylNeed = Math.Min(reqDur * (1.0 + 0.25 * Math.Min(3, Math.Max(0, CountWordSyllables(cur.Words[wi].Text) - 1))), lineSpan / Math.Max(1.0, wn * 0.75));
+                            starts[wi] = ends[wi] - Math.Max(reqDur, sylNeed);
+                        }
+                        if (wi > 0 && ends[wi - 1] > starts[wi])
+                            ends[wi - 1] = starts[wi];
+                    }
+                    if (starts[0] < cur.TimeMs - 0.5)
+                    {
+                        double wSum = 0;
+                        var wt = new double[wn];
+                        for (int wi = 0; wi < wn; wi++)
+                        {
+                            wt[wi] = CountWordSyllables(cur.Words[wi].Text) * 1.4 + Math.Min(6, cur.Words[wi].Text.Length) * 0.2;
+                            wSum += wt[wi];
+                        }
+                        double c = cur.TimeMs;
+                        for (int wi = 0; wi < wn; wi++)
+                        {
+                            double d = lineSpan * (wt[wi] / Math.Max(0.1, wSum));
+                            starts[wi] = c;
+                            ends[wi] = wi == wn - 1 ? maxFinish : c + d;
+                            c += d;
+                        }
+                    }
+                    for (int wi = 0; wi < wn; wi++)
+                    {
+                        double ws = Math.Clamp(starts[wi], cur.TimeMs, Math.Max(cur.TimeMs, maxFinish - 10.0));
+                        double we = Math.Clamp(ends[wi], ws + 10.0, maxFinish);
+                        cur.Words[wi].TimeMs = Math.Round(ws, 1);
+                        cur.Words[wi].EndMs = Math.Round(we, 1);
+                    }
+                }
+
+                // 3. Smooth last-word tail floor: cushion abrupt final word when unused headroom exists before nextStart
+                var lastW = cur.Words[^1];
+                int lastSyl = CountWordSyllables(lastW.Text);
+                double desiredMin = Math.Clamp(lastSyl * 135.0 + 65.0, 210.0, 420.0);
+                if (lastW.EndMs - lastW.TimeMs < desiredMin && maxFinish > lastW.EndMs + 15.0)
+                {
+                    lastW.EndMs = Math.Round(Math.Min(maxFinish, lastW.TimeMs + desiredMin), 1);
+                }
+
+                if (cur.EndMs < lastW.EndMs && lastW.EndMs <= maxFinish)
+                    cur.EndMs = lastW.EndMs;
+                else if (cur.EndMs > maxFinish && cur.TimeMs < maxFinish - 90.0)
                     cur.EndMs = Math.Round(maxFinish, 1);
+            }
+            else
+            {
+                // Very last line of the song: give final word a pleasant minimum vocal fade-out tail
+                var lastW = cur.Words[^1];
+                int lastSyl = CountWordSyllables(lastW.Text);
+                double desiredMin = Math.Clamp(lastSyl * 165.0 + 90.0, 280.0, 520.0);
+                if (lastW.EndMs - lastW.TimeMs < desiredMin)
+                {
+                    lastW.EndMs = Math.Round(lastW.TimeMs + desiredMin, 1);
+                    if (cur.EndMs < lastW.EndMs) cur.EndMs = lastW.EndMs;
                 }
             }
         }
@@ -770,7 +924,7 @@ public sealed class LyricsService
                                 Found = true,
                                 Synced = true,
                                 HasWordTiming = true,
-                                Source = "NetEase (пословно)",
+                                Source = "NetEase (word-sync)",
                                 Lines = yrcLines,
                                 PlainLyrics = string.Join("\n", yrcLines.Select(l => l.Text))
                             };
@@ -795,7 +949,7 @@ public sealed class LyricsService
                             Found = true,
                             Synced = true,
                             HasWordTiming = hasEnhancedWords,
-                            Source = hasEnhancedWords ? "NetEase (пословно)" : "NetEase",
+                            Source = hasEnhancedWords ? "NetEase (word-sync)" : "NetEase",
                             Lines = lines,
                             PlainLyrics = string.Join("\n", lines.Select(l => l.Text))
                         };
@@ -889,7 +1043,7 @@ public sealed class LyricsService
                     Found = true,
                     Synced = true,
                     HasWordTiming = true,
-                    Source = "Kugou (пословно)",
+                    Source = "Kugou (word-sync)",
                     Lines = lines,
                     PlainLyrics = string.Join("\n", lines.Select(l => l.Text))
                 };
@@ -989,11 +1143,26 @@ public sealed class LyricsService
                 {
                     if (node is XText txt)
                     {
-                        // Space between <span> elements terminates the current word cleanly
-                        if (string.IsNullOrWhiteSpace(txt.Value) && curWord is not null)
+                        var val = txt.Value ?? "";
+                        if (string.IsNullOrWhiteSpace(val))
                         {
-                            words.Add(curWord);
-                            curWord = null;
+                            if (curWord is not null)
+                            {
+                                words.Add(curWord);
+                                curWord = null;
+                            }
+                        }
+                        else
+                        {
+                            // Attach trailing punctuation (e.g. ",", "!", "?") to current word, then flush if followed by whitespace
+                            var trimmed = val.Trim();
+                            if (curWord is not null && !char.IsWhiteSpace(val[0]))
+                                curWord.Text += trimmed;
+                            if (curWord is not null && char.IsWhiteSpace(val[^1]))
+                            {
+                                words.Add(curWord);
+                                curWord = null;
+                            }
                         }
                         continue;
                     }
@@ -1077,7 +1246,7 @@ public sealed class LyricsService
                 Found = true,
                 Synced = true,
                 HasWordTiming = realWordSync,
-                Source = realWordSync ? "Apple Music (пословно)" : "Apple Music",
+                Source = realWordSync ? "Apple Music (word-sync)" : "Apple Music",
                 Lines = lines,
                 PlainLyrics = string.Join("\n", lines.Select(l => l.Text))
             };
@@ -1112,18 +1281,36 @@ public sealed class LyricsService
     }
 
     /// <summary>
-    /// LyricsPlus multi-aggregator (`lyricsplus.prjktla.my.id`):
-    /// Aggregates Apple Music + QQ Music + Musixmatch + Spotify word-by-word karaoke!
+    /// LyricsPlus multi-aggregator (`lyricsplus.binimum.org`):
+    /// Returns official Apple Music syllable/word-by-word karaoke (`type=Word`) + Musixmatch/Spotify fallback at 0% CPU!
     /// </summary>
     private async Task<LyricsPayloadDto?> TryLyricsPlusAsync(string trackKey, string title, string artist, double durationSec)
     {
+        var artistsToTry = new List<string> { artist };
+        var primaryArtist = artist.Split(new[] { ',', '&', ';' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+        if (!string.IsNullOrWhiteSpace(primaryArtist) && !primaryArtist.Equals(artist, StringComparison.OrdinalIgnoreCase))
+            artistsToTry.Add(primaryArtist);
+
+        foreach (var tryArtist in artistsToTry)
+        {
+            var res = await TryLyricsPlusOnceAsync(trackKey, title, tryArtist, durationSec);
+            if (res is { Found: true, Synced: true })
+                return res;
+        }
+        return null;
+    }
+
+    private async Task<LyricsPayloadDto?> TryLyricsPlusOnceAsync(string trackKey, string title, string artist, double durationSec)
+    {
         try
         {
-            var url = $"https://lyricsplus.prjktla.my.id/v2/lyrics/get?title={Uri.EscapeDataString(title)}&artist={Uri.EscapeDataString(artist)}";
+            var url = $"https://lyricsplus.binimum.org/v2/lyrics/get?title={Uri.EscapeDataString(title)}&artist={Uri.EscapeDataString(artist)}&source=apple,lyricsplus,musixmatch-word,musixmatch,spotify";
             if (durationSec > 10)
                 url += $"&duration={(int)Math.Round(durationSec)}";
 
-            using var resp = await Http.GetAsync(url);
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
+            using var resp = await Http.SendAsync(req);
             if (!resp.IsSuccessStatusCode) return null;
 
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
@@ -1164,13 +1351,14 @@ public sealed class LyricsService
                 }
             }
 
-            var rawItems = new List<(double Start, double Dur, string Text, List<LyricsWordDto> Words)>();
+            var rawItems = new List<(double Start, double Dur, bool HasExplicitDur, string Text, List<LyricsWordDto> Words)>();
             int linesWithWords = 0;
 
             foreach (var item in lyrArr.EnumerateArray())
             {
                 double lineStart = item.TryGetProperty("time", out var tP) && tP.ValueKind == JsonValueKind.Number ? tP.GetDouble() : -1;
-                double lineDur = item.TryGetProperty("duration", out var dP) && dP.ValueKind == JsonValueKind.Number ? dP.GetDouble() : 3000;
+                bool hasExplicitDur = item.TryGetProperty("duration", out var dP) && dP.ValueKind == JsonValueKind.Number && dP.GetDouble() >= 250;
+                double lineDur = hasExplicitDur ? dP.GetDouble() : 3000;
                 if (lineStart < 0) continue;
 
                 var rawLineText = NormalizeWhitespace(item.TryGetProperty("text", out var txP) && txP.ValueKind == JsonValueKind.String ? txP.GetString() ?? "" : "");
@@ -1219,21 +1407,23 @@ public sealed class LyricsService
                     continue;
 
                 if (words.Count > 0) linesWithWords++;
-                rawItems.Add((lineStart, Math.Max(400, lineDur), finalText, words));
+                rawItems.Add((lineStart, Math.Max(400, lineDur), hasExplicitDur, finalText, words));
             }
 
             if (rawItems.Count < 4) return null;
             rawItems.Sort((a, b) => a.Start.CompareTo(b.Start));
 
-            // Self-calibrate singing speed (ms/syllable) from this song's own dense lines!
-            double songMsPerSyl = ComputeSongMsPerSyllable(rawItems.Select(x => (x.Start, x.Text)).ToList());
+            // Self-calibrate both global & local singing speed (ms/syllable) directly from this song!
+            var lineMeta = rawItems.Select(x => (x.Start, x.Text)).ToList();
+            double songMsPerSyl = ComputeSongMsPerSyllable(lineMeta);
 
             var lines = new List<LyricsLineDto>(rawItems.Count);
             for (int i = 0; i < rawItems.Count; i++)
             {
                 var cur = rawItems[i];
                 double nextTime = i + 1 < rawItems.Count ? rawItems[i + 1].Start : cur.Start + cur.Dur;
-                double gap = Math.Max(500, Math.Min(Math.Max(cur.Dur, 500), Math.Max(500, nextTime - cur.Start)));
+                double fullGap = Math.Max(420, nextTime - cur.Start);
+                double localPace = ComputeLocalMsPerSyllable(lineMeta, i, songMsPerSyl);
 
                 var words = cur.Words;
                 double endMs;
@@ -1243,9 +1433,14 @@ public sealed class LyricsService
                 }
                 else
                 {
-                    double realisticVocalSpan = EstimateLineVocalSpanMs(cur.Text, gap, songMsPerSyl);
-                    endMs = cur.Start + Math.Max(450, realisticVocalSpan);
-                    words = InterpolateWordsCapped(cur.Text, cur.Start, endMs);
+                    // When Apple/LyricsPlus already provides an explicit phrase-end duration shorter than the gap to next line,
+                    // do NOT shrink it a second time by fillRatio (fixes 180-580ms rushing on Apple line-synced tracks!).
+                    bool isStudioPhraseEnd = cur.HasExplicitDur && cur.Dur < fullGap - 55.0 && cur.Dur <= Math.Max(4800.0, CountSyllables(cur.Text) * localPace * 1.95 + 900.0);
+                    double realisticVocalSpan = isStudioPhraseEnd
+                        ? Math.Min(fullGap - 24.0, Math.Max(340.0, cur.Dur * 0.985))
+                        : EstimateLineVocalSpanMs(cur.Text, Math.Min(fullGap, cur.HasExplicitDur ? cur.Dur : fullGap), localPace);
+                    endMs = cur.Start + Math.Max(380, realisticVocalSpan);
+                    words = InterpolateWordsCapped(cur.Text, cur.Start, endMs, localPace);
                 }
 
                 lines.Add(new LyricsLineDto
@@ -1268,7 +1463,7 @@ public sealed class LyricsService
                 Found = true,
                 Synced = true,
                 HasWordTiming = realWordSync,
-                Source = realWordSync ? $"{upstreamSrc} (пословно)" : upstreamSrc,
+                Source = realWordSync ? $"{upstreamSrc} (word-sync)" : upstreamSrc,
                 Lines = lines,
                 PlainLyrics = string.Join("\n", lines.Select(l => l.Text))
             };
@@ -1743,7 +1938,7 @@ public sealed class LyricsService
                     Found = true,
                     Synced = true,
                     HasWordTiming = hasEnhancedWords,
-                    Source = hasEnhancedWords ? "LRCLIB (пословно)" : "LRCLIB",
+                    Source = hasEnhancedWords ? "LRCLIB (word-sync)" : "LRCLIB",
                     Lines = lines,
                     PlainLyrics = plain
                 };
@@ -1767,6 +1962,12 @@ public sealed class LyricsService
 
     public static List<LyricsLineDto> ParseLrc(string lrc, double trackDurationMs, out bool hasEnhancedWords, string trackTitle = "", string artist = "")
     {
+        // Honor standard LRC [offset:+/-ms] header tag (positive = shift earlier, negative = shift later)
+        double lrcOffsetMs = 0;
+        var offMatch = LrcOffsetRegex.Match(lrc);
+        if (offMatch.Success && double.TryParse(offMatch.Groups[1].Value, out var parsedOff) && Math.Abs(parsedOff) <= 30_000)
+            lrcOffsetMs = parsedOff;
+
         int enhancedCount = 0;
         var rawLines = new List<LyricsLineDto>();
         foreach (var raw in lrc.Split('\n'))
@@ -1781,11 +1982,22 @@ public sealed class LyricsService
             var textPart = line[(lastMatch.Index + lastMatch.Length)..].Trim();
             if (string.IsNullOrEmpty(textPart)) continue;
 
+            double firstTagMs = ParseTimeMs(matches[0].Groups[1].Value, matches[0].Groups[2].Value, matches[0].Groups[3].Value);
             foreach (Match m in matches)
             {
-                double timeMs = ParseTimeMs(m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value);
+                double rawTimeMs = ParseTimeMs(m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value);
+                double timeMs = Math.Max(0, rawTimeMs - lrcOffsetMs);
                 var words = ParseEnhancedWords(textPart);
-                if (words.Count > 0) enhancedCount++;
+                if (words.Count > 0)
+                {
+                    enhancedCount++;
+                    double tagShift = (rawTimeMs - firstTagMs) - lrcOffsetMs;
+                    if (Math.Abs(tagShift) > 0.1)
+                    {
+                        foreach (var w in words)
+                            w.TimeMs = Math.Max(0, w.TimeMs + tagShift);
+                    }
+                }
                 var cleanText = NormalizeWhitespace(words.Count > 0
                     ? string.Join(" ", words.Select(w => w.Text))
                     : textPart);
@@ -1805,8 +2017,9 @@ public sealed class LyricsService
         hasEnhancedWords = enhancedCount >= Math.Max(3, rawLines.Count / 3);
         rawLines.Sort((a, b) => a.TimeMs.CompareTo(b.TimeMs));
 
-        // Self-calibrate singing pace (ms/syllable) directly from this song's own consecutive dense lines!
-        double songMsPerSyl = ComputeSongMsPerSyllable(rawLines.Select(l => (l.TimeMs, l.Text)).ToList());
+        // Self-calibrate both global & local phrase singing pace (ms/syllable) directly from this song!
+        var lineMeta = rawLines.Select(l => (l.TimeMs, l.Text)).ToList();
+        double songMsPerSyl = ComputeSongMsPerSyllable(lineMeta);
 
         for (int i = 0; i < rawLines.Count; i++)
         {
@@ -1816,19 +2029,22 @@ public sealed class LyricsService
                 : Math.Max(cur.TimeMs + 4200, trackDurationMs);
 
             double gap = Math.Max(420, nextTime - cur.TimeMs);
-            double vocalSpan = EstimateLineVocalSpanMs(cur.Text, gap, songMsPerSyl);
+            double localPace = ComputeLocalMsPerSyllable(lineMeta, i, songMsPerSyl);
+            double vocalSpan = EstimateLineVocalSpanMs(cur.Text, gap, localPace);
 
             cur.EndMs = cur.TimeMs + Math.Max(340, vocalSpan);
 
             if (cur.Words.Count == 0)
             {
-                cur.Words = InterpolateWordsCapped(cur.Text, cur.TimeMs, cur.EndMs);
+                cur.Words = InterpolateWordsCapped(cur.Text, cur.TimeMs, cur.EndMs, localPace);
             }
             else
             {
                 for (int w = 0; w < cur.Words.Count; w++)
                 {
-                    cur.Words[w].EndMs = w + 1 < cur.Words.Count ? Math.Max(cur.Words[w].TimeMs + 50, cur.Words[w + 1].TimeMs) : cur.EndMs;
+                    cur.Words[w].EndMs = w + 1 < cur.Words.Count
+                        ? Math.Max(cur.Words[w].TimeMs + 50, cur.Words[w + 1].TimeMs)
+                        : Math.Max(cur.Words[w].TimeMs + 80, cur.EndMs);
                 }
             }
         }
@@ -1856,120 +2072,312 @@ public sealed class LyricsService
         return result;
     }
 
-    private static bool IsVowelChar(char c) =>
-        "aeiouyäöüаеёиоуыэюяAEIOUYÄÖÜАЕЁИОУЫЭЮЯ".IndexOf(c) >= 0;
+    private static readonly HashSet<string> ConsonantOnlyProclitics = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "в", "с", "к", "б", "ж", "з", "ль"
+    };
+
+    private static readonly HashSet<string> SingleVowelProclitics = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "и", "а", "о", "у", "я", "э", "a", "i"
+    };
+
+    private static readonly HashSet<string> QuickFunctionWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // Russian quick pickup particles / prepositions / conjunctions
+        "и", "в", "во", "с", "со", "к", "ко", "о", "об", "у", "а", "я", "э", "но", "на", "не", "ни",
+        "по", "за", "до", "из", "от", "то", "же", "ж", "бы", "б", "да", "ну", "ты", "мы", "он",
+        "вы", "ее", "её", "их", "ли", "ль",
+        // English quick pickup articles / prepositions / pronouns
+        "a", "an", "the", "i", "to", "in", "on", "of", "at", "by", "or", "is", "it", "my", "we",
+        "he", "me", "so", "no", "be", "do", "as", "if", "up", "us", "am", "and", "for", "but", "not", "you", "your"
+    };
+
+    private static bool IsCyrillicVowel(char c) =>
+        "аеёиоуыэюяєіїўАЕЁИОУЫЭЮЯЄІЇЎ".IndexOf(c) >= 0;
+
+    private static bool IsLatinVowel(char c) =>
+        "aeiouyäöüàáâãåèéêëìíîïòóôõøùúûýAEIOUYÄÖÜÀÁÂÃÅÈÉÊËÌÍÎÏÒÓÔÕØÙÚÛÝ".IndexOf(c) >= 0;
+
+    /// <summary>
+    /// Accurate phonetic syllable counter for Russian + Ukrainian + English + European + CJK lyrics:
+    /// - Cyrillic: every vowel is its own syllable; CJK: each ideograph/kana/hangul is 1 syllable
+    /// - Latin/English: collapses vowel digraphs (ea/ee/oo/ou/ai/ie) to 1 syllable & drops silent trailing 'e'
+    /// </summary>
+    private static int CountRawWordSyllables(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return 0;
+        int cyrOrCjkCount = 0;
+        var latChars = new List<char>(token.Length);
+        foreach (char raw in token)
+        {
+            if (IsCyrillicVowel(raw) || IsCjkChar(raw)) cyrOrCjkCount++;
+            else if (char.IsLetter(raw) && raw <= 0x024F) latChars.Add(char.ToLowerInvariant(raw));
+        }
+
+        int latSyl = 0;
+        if (latChars.Count > 0)
+        {
+            bool prevVowel = false;
+            for (int i = 0; i < latChars.Count; i++)
+            {
+                bool v = IsLatinVowel(latChars[i]);
+                if (v && !prevVowel) latSyl++;
+                prevVowel = v;
+            }
+            // English silent final 'e' (e.g. "love", "time", "peace", "smile"), preserving "-le" ("little")
+            if (latSyl > 1 && latChars[^1] == 'e' && latChars.Count >= 3)
+            {
+                char prev = latChars[^2];
+                char prev2 = latChars[^3];
+                bool isSyllabicLe = prev == 'l' && !IsLatinVowel(prev2);
+                if (!isSyllabicLe && !IsLatinVowel(prev))
+                    latSyl--;
+            }
+        }
+
+        return cyrOrCjkCount + latSyl;
+    }
+
+    private static int CountWordSyllables(string token) => Math.Max(1, CountRawWordSyllables(token));
 
     private static int CountSyllables(string text)
     {
         var tokens = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         int syllables = 0;
         foreach (var tok in tokens)
-        {
-            int v = 0;
-            foreach (char c in tok) if (IsVowelChar(c)) v++;
-            syllables += Math.Max(1, v);
-        }
+            syllables += CountWordSyllables(tok);
         return Math.Max(1, syllables);
     }
 
     /// <summary>
-    /// Calibrates the song's own natural singing tempo (ms per syllable) from consecutive dense lines.
-    /// Prevents lines before long instrumental pauses from dragging 2-3s behind the singer!
+    /// Calibrates the song's natural singing tempo (ms/syllable), including slow ballads & grunge-trap!
+    /// (Old 440ms cap dropped every line of slow songs like ZillaKami - FROSTY and fell back to 205ms fast pop!)
     /// </summary>
-    private static double ComputeSongMsPerSyllable(IReadOnlyList<(double TimeMs, string Text)> lines)
+    public static double ComputeSongMsPerSyllable(IReadOnlyList<(double TimeMs, string Text)> lines)
     {
         var rates = new List<double>();
         for (int i = 0; i + 1 < lines.Count; i++)
         {
             double gap = lines[i + 1].TimeMs - lines[i].TimeMs;
-            if (gap < 500 || gap > 6500) continue;
+            if (gap < 450 || gap > 9000) continue;
             int syl = CountSyllables(lines[i].Text);
-            if (syl < 4) continue;
+            if (syl < 2) continue;
             double rate = gap / syl;
-            if (rate is >= 85 and <= 420)
+            if (rate is >= 70 and <= 920)
                 rates.Add(rate);
         }
-        if (rates.Count < 3) return 210.0;
+        if (rates.Count < 2) return 260.0;
         rates.Sort();
-        // 45th percentile tracks active singing cadence while ignoring lines with medium breath gaps
-        double p45 = rates[(int)(rates.Count * 0.45)];
-        return Math.Clamp(p45, 125.0, 300.0);
+        double p50 = rates[(int)(rates.Count * 0.48)];
+        return Math.Clamp(p50, 110.0, 560.0);
     }
 
     /// <summary>
-    /// Estimates the true vocal singing span inside a line-only LRC/Apple-Line gap using the song's own tempo:
-    /// - Back-to-back dense lines track the exact beat gap cleanly
-    /// - Lines followed by a breath/instrumental pause finish at the song's calibrated syllable pace!
+    /// Blends local phrase tempo (±4 neighboring lines, 68%) with global song tempo (32%) so slow intros/hooks
+    /// and fast double-time verses are paced naturally from second 0 before GPU AI finishes.
     /// </summary>
-    private static double EstimateLineVocalSpanMs(string text, double gapMs, double songMsPerSyl = 210.0)
+    public static double ComputeLocalMsPerSyllable(IReadOnlyList<(double TimeMs, string Text)> lines, int index, double globalMsPerSyl)
+    {
+        var local = new List<double>();
+        int lo = Math.Max(0, index - 4);
+        int hi = Math.Min(lines.Count - 2, index + 4);
+        for (int i = lo; i <= hi; i++)
+        {
+            double gap = lines[i + 1].TimeMs - lines[i].TimeMs;
+            if (gap < 450 || gap > 8800) continue;
+            int syl = CountSyllables(lines[i].Text);
+            if (syl < 2) continue;
+            double rate = gap / syl;
+            if (rate is >= 70 and <= 920)
+                local.Add(rate);
+        }
+        if (local.Count < 2) return globalMsPerSyl;
+        local.Sort();
+        double localMed = local[(int)(local.Count * 0.50)];
+        return Math.Clamp(localMed * 0.68 + globalMsPerSyl * 0.32, 105.0, 620.0);
+    }
+
+    /// <summary>
+    /// Estimates the true vocal singing span inside a line-only LRC/Apple-Line gap:
+    /// - Prevents short/slow held lines (e.g. 5 words inside a 5.2s window) from rushing past in 1.2s while still sung!
+    /// - Still lets very long instrumental breaks (>7.5s) finish comfortably before the interlude.
+    /// </summary>
+    public static double EstimateLineVocalSpanMs(string text, double gapMs, double songMsPerSyl = 260.0)
     {
         var tokens = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         int words = Math.Max(1, tokens.Length);
         int syllables = CountSyllables(text);
 
         double msPerWord = gapMs / words;
-        double fillRatio = msPerWord < 280 ? 0.94 : msPerWord < 480 ? 0.90 : 0.84;
-        // Song-calibrated vocal ceiling so pause-followed lines never drag into silence while keeping exact honest pace
-        double syllableCeiling = Math.Max(480, syllables * songMsPerSyl * 1.06 + 150.0);
-        return Math.Min(Math.Max(300.0, gapMs - 20.0), Math.Min(gapMs * fillRatio, syllableCeiling));
+        double fillRatio = msPerWord < 320 ? 0.94 : msPerWord < 580 ? 0.90 : 0.84;
+        int midPauses = 0;
+        for (int i = 0; i + 1 < tokens.Length; i++)
+        {
+            if (HasBreathPunctuation(tokens[i])) midPauses++;
+        }
+        double syllableCeiling = Math.Max(650.0, syllables * songMsPerSyl * 1.15 + 240.0 + midPauses * 100.0);
+        // For normal vocal gaps (<= 6.8s) with >= 3 words, keep a healthy minimum span so lines never fly past at 25% of the bar!
+        if (words >= 3 && gapMs <= 6800.0)
+        {
+            double drawnOutFloor = Math.Min(gapMs * 0.72, Math.Max(syllables * 460.0, words * 620.0));
+            syllableCeiling = Math.Max(syllableCeiling, drawnOutFloor);
+        }
+        return Math.Min(Math.Max(300.0, gapMs - 24.0), Math.Min(gapMs * fillRatio, syllableCeiling));
     }
 
-    private static double ComputeMusicalWordWeight(string token, bool isLastWord, double avgMsPerWord)
+    private static bool HasBreathPunctuation(string token) =>
+        token.EndsWith(',') || token.EndsWith(';') || token.EndsWith(':') ||
+        token.EndsWith('…') || token.EndsWith("...") || token.EndsWith('?') ||
+        token.EndsWith('!') || token == "—" || token == "–" || token == "-";
+
+    private static bool HasStrongBreathPunctuation(string token) =>
+        token.EndsWith(';') || token.EndsWith(':') || token.EndsWith('…') ||
+        token.EndsWith("...") || token.EndsWith('?') || token.EndsWith('!') ||
+        token == "—" || token == "–" || token == "-";
+
+    private static bool IsElongatedVocalToken(string bare)
     {
-        int vowels = 0;
-        foreach (char c in token)
+        if (bare.Length >= 3)
         {
-            if (IsVowelChar(c)) vowels++;
+            for (int i = 2; i < bare.Length; i++)
+            {
+                char c = char.ToLowerInvariant(bare[i]);
+                if (c == char.ToLowerInvariant(bare[i - 1]) && c == char.ToLowerInvariant(bare[i - 2]) && char.IsLetter(c))
+                    return true;
+            }
+        }
+        if (bare.Contains('-'))
+        {
+            var parts = bare.Split('-', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2 && parts.All(p => p.Length <= 2))
+                return true;
+        }
+        return false;
+    }
+
+    private static double ComputeMusicalWordWeight(string token, bool isFirstWord, bool isLastWord, double msPerSyl)
+    {
+        var bare = token.Trim('.', ',', '!', '?', ';', ':', '—', '–', '-', '"', '\'', '«', '»', '(', ')', '[', ']', '…');
+        int rawSyl = CountRawWordSyllables(bare);
+
+        // Zero-vowel Russian consonant proclitics ("в", "с", "к", "б", "ж") glue straight onto the next word
+        // instead of burning a full vowel syllable (~180ms)!
+        if (rawSyl == 0 && ConsonantOnlyProclitics.Contains(bare))
+            return isLastWord ? 0.86 : 0.42;
+
+        int syl = Math.Max(1, rawSyl);
+
+        // Sublinear multi-syllable weighting (syl^0.92): unstressed reduced syllables flow faster than stressed monosyllables
+        double weight = Math.Pow(syl, 0.92) * 1.48 + Math.Min(9, bare.Length) * 0.13;
+
+        if (!isLastWord)
+        {
+            if (SingleVowelProclitics.Contains(bare))
+                weight *= isFirstWord ? 0.52 : 0.58;
+            else if (bare.Length <= 3 && QuickFunctionWords.Contains(bare))
+                weight *= isFirstWord ? 0.68 : 0.72;
+        }
+        else
+        {
+            // Enjambment trailing function word ("Довёл за день до") stays crisp; content finals hold the phrase beat!
+            if (bare.Length <= 3 && QuickFunctionWords.Contains(bare))
+                weight *= 0.94;
+            else
+                weight *= msPerSyl < 190 ? 1.14 : msPerSyl < 310 ? 1.24 : 1.32;
         }
 
-        // Singing pace tracks syllables (vowels) + slight consonant weight
-        double weight = Math.Max(1.0, vowels) * 1.45 + Math.Min(6, token.Length) * 0.20;
+        if (IsElongatedVocalToken(bare))
+            weight *= 1.26;
 
-        // Brief vocal sustain / breath at mid-line punctuation
-        if (token.EndsWith(',') || token.EndsWith(';') || token.EndsWith('…') || token.EndsWith("..."))
-            weight *= avgMsPerWord < 290 ? 1.05 : 1.15;
-
-        // Neutral weight on normal/fast lines, natural sustain only on slow ballads
-        if (isLastWord && avgMsPerWord >= 520)
-            weight *= 1.14;
-
-        return weight;
+        return Math.Max(0.30, weight);
     }
 
-    public static List<LyricsWordDto> InterpolateWordsForLine(string text, double startMs, double endMs) =>
-        InterpolateWordsCapped(text, startMs, endMs);
+    public static List<LyricsWordDto> InterpolateWordsForLine(string text, double startMs, double endMs, double refMsPerSyl = 0) =>
+        InterpolateWordsCapped(text, startMs, endMs, refMsPerSyl);
 
-    private static List<LyricsWordDto> InterpolateWordsCapped(string text, double startMs, double endMs)
+    private static List<LyricsWordDto> InterpolateWordsCapped(string text, double startMs, double endMs, double refMsPerSyl = 0)
     {
         // Split on ALL Unicode whitespace (fixes U+205F medium mathematical spaces in Apple/LRCLIB Russian lyrics!)
         var tokens = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (tokens.Length == 0) return new List<LyricsWordDto>();
 
-        double rawSpan = Math.Max(320, endMs - startMs);
-        double avgMsPerWord = rawSpan / tokens.Length;
-        // Start right at line timestamp (0ms artificial lead-in delay!) so words never lag behind vocal onset
-        double span = rawSpan;
-
-        var weights = new double[tokens.Length];
-        double totalWeight = 0;
-        for (int i = 0; i < tokens.Length; i++)
+        double rawSpan = Math.Max(280, endMs - startMs);
+        int n = tokens.Length;
+        int totalSyl = 0;
+        for (int i = 0; i < n; i++)
         {
-            weights[i] = ComputeMusicalWordWeight(tokens[i], isLastWord: i == tokens.Length - 1, avgMsPerWord);
+            var b = tokens[i].Trim('.', ',', '!', '?', ';', ':', '—', '–', '-', '"', '\'', '«', '»', '(', ')', '[', ']', '…');
+            int rs = CountRawWordSyllables(b);
+            totalSyl += (rs == 0 && ConsonantOnlyProclitics.Contains(b)) ? 0 : Math.Max(1, rs);
+        }
+        totalSyl = Math.Max(1, totalSyl);
+        double msPerSyl = rawSpan / totalSyl;
+
+        // Tempo-aware held-note tail: when a line is genuinely held slower than the song's natural pace,
+        // singers deliver early words on time and sustain the final content word's vowel across the extra tail
+        // (eliminates +140..+410ms lateness on slow R&B / rock hooks without rushing tight Russian pop lines!).
+        var lastBare = tokens[^1].Trim('.', ',', '!', '?', ';', ':', '—', '–', '-', '"', '\'', '«', '»', '(', ')', '[', ']', '…');
+        bool lastIsFunc = lastBare.Length <= 3 && (QuickFunctionWords.Contains(lastBare) || ConsonantOnlyProclitics.Contains(lastBare));
+        double paceCeiling = refMsPerSyl > 60 ? Math.Max(320.0, refMsPerSyl * 1.24) : 360.0;
+        double extraTail = 0.0;
+        if (n >= 2 && !lastIsFunc && msPerSyl > paceCeiling)
+        {
+            double naturalSpan = totalSyl * paceCeiling;
+            extraTail = Math.Min(rawSpan * 0.36, Math.Max(0.0, (rawSpan - naturalSpan) * 0.38));
+        }
+
+        double bodySpan = rawSpan - extraTail;
+        double bodyAvgPerWord = bodySpan / n;
+
+        // Realistic brief breath pauses: stronger before backing vocals "(...)" & strong punctuation, gentle on commas
+        var pauseAfter = new double[n];
+        double totalPause = 0;
+        if (n >= 3)
+        {
+            for (int i = 0; i + 1 < n; i++)
+            {
+                if (tokens[i + 1].StartsWith('(') || tokens[i + 1].StartsWith('['))
+                    pauseAfter[i] = Math.Clamp(bodyAvgPerWord * 0.24, 40.0, 120.0);
+                else if (HasStrongBreathPunctuation(tokens[i]) && bodyAvgPerWord >= 250)
+                    pauseAfter[i] = Math.Clamp(bodyAvgPerWord * 0.22, 42.0, 125.0);
+                else if (tokens[i].EndsWith(',') && bodyAvgPerWord >= 280)
+                    pauseAfter[i] = Math.Clamp(bodyAvgPerWord * 0.13, 24.0, 68.0);
+                totalPause += pauseAfter[i];
+            }
+            if (totalPause > bodySpan * 0.16)
+            {
+                double scale = (bodySpan * 0.16) / totalPause;
+                totalPause *= scale;
+                for (int i = 0; i < pauseAfter.Length; i++) pauseAfter[i] *= scale;
+            }
+        }
+
+        double singSpan = Math.Max(220, bodySpan - totalPause);
+        var weights = new double[n];
+        double totalWeight = 0;
+        for (int i = 0; i < n; i++)
+        {
+            weights[i] = ComputeMusicalWordWeight(
+                tokens[i],
+                isFirstWord: i == 0,
+                isLastWord: i == n - 1,
+                msPerSyl: bodySpan / totalSyl);
             totalWeight += weights[i];
         }
 
         double cursor = startMs;
-        var words = new List<LyricsWordDto>(tokens.Length);
-        for (int i = 0; i < tokens.Length; i++)
+        var words = new List<LyricsWordDto>(n);
+        for (int i = 0; i < n; i++)
         {
-            double dur = span * (weights[i] / Math.Max(0.1, totalWeight));
+            double dur = singSpan * (weights[i] / Math.Max(0.1, totalWeight)) + (i == n - 1 ? extraTail : 0.0);
             words.Add(new LyricsWordDto
             {
-                TimeMs = cursor,
-                EndMs = cursor + dur,
+                TimeMs = Math.Round(cursor, 1),
+                EndMs = Math.Round(cursor + dur, 1),
                 Text = tokens[i]
             });
-            cursor += dur;
+            cursor += dur + pauseAfter[i];
         }
         return words;
     }

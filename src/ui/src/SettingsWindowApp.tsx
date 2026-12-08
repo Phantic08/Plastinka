@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignLeft,
   Bookmark,
@@ -22,11 +22,9 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
-  Search,
   SkipBack,
   SkipForward,
   Terminal,
-  Trash2,
   Type,
   X,
 } from 'lucide-react';
@@ -37,15 +35,20 @@ import type {
   LyricsStyle,
   MediaState,
   MonitorInfo,
-  QuickTrackItem,
   SavedPreset,
-  SearchResult,
   UiLanguage,
 } from './types/aura';
 import { hostApi, isWebViewHost, subscribeHostMessages } from './bridge/hostBridge';
 import { BUILTIN_PRESETS, DEFAULT_CONFIG, EMPTY_MEDIA, extractPresetSnapshot } from './utils/presets';
 import { hexToRgbString } from './utils/colorExtract';
-import { getLocale, resolveLang } from './utils/i18n';
+import {
+  formatAppName,
+  formatLyricsSource,
+  formatMonitorName,
+  formatSessionStatus,
+  getLocale,
+  resolveLang,
+} from './utils/i18n';
 
 type Page = 'style' | 'lyrics' | 'widgets' | 'tracks' | 'system';
 
@@ -106,11 +109,12 @@ const SliderRow: React.FC<{
 const LYRICS_STYLES: Array<{
   id: Exclude<LyricsStyle, 'off'>;
   icon: React.FC<{ size?: number; color?: string }>;
-  beta?: boolean;
 }> = [
   { id: 'kinetic', icon: Type },
+  { id: 'cursor', icon: Maximize2 },
+  { id: 'depth', icon: AlignLeft },
   { id: 'poster', icon: AlignLeft },
-  { id: 'scatter', icon: Maximize2, beta: true },
+  { id: 'scatter', icon: Maximize2 },
   { id: 'typewriter', icon: Terminal },
   { id: 'chat', icon: MessageCircle },
   { id: 'karaoke', icon: ListMusic },
@@ -133,10 +137,9 @@ export const SettingsWindowApp: React.FC = () => {
   const [autoStart, setAutoStart] = useState(false);
   const [wallpaperPaused, setWallpaperPaused] = useState(false);
   const [browserBridgeConnected, setBrowserBridgeConnected] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
-  const [searching, setSearching] = useState(false);
   const [newPresetName, setNewPresetName] = useState('');
+  const mediaRef = useRef<MediaState>(media);
+  mediaRef.current = media;
 
   const lang: UiLanguage = resolveLang(config.language);
   const t = getLocale(lang);
@@ -163,7 +166,8 @@ export const SettingsWindowApp: React.FC = () => {
     const root = document.documentElement;
     root.style.setProperty('--accent', activeColor);
     root.style.setProperty('--accent-rgb', activeRgb);
-  }, [activeColor, activeRgb]);
+    root.lang = lang;
+  }, [activeColor, activeRgb, lang]);
 
   useEffect(() => {
     if (!inHost) return;
@@ -173,7 +177,10 @@ export const SettingsWindowApp: React.FC = () => {
           const d = payload as InitPayload;
           if (d.config) setConfig({ ...DEFAULT_CONFIG, ...d.config });
           if (d.monitors) setMonitors(d.monitors);
-          if (d.media) setMedia(d.media);
+          if (d.media) {
+            mediaRef.current = d.media;
+            setMedia(d.media);
+          }
           if (d.lyrics) setLyrics(d.lyrics);
           if (d.windowsAccentColor) setWindowsAccentColor(d.windowsAccentColor);
           setAutoStart(Boolean(d.autoStart));
@@ -201,29 +208,35 @@ export const SettingsWindowApp: React.FC = () => {
           break;
         case 'media': {
           const nextMedia = payload as MediaState;
+          mediaRef.current = nextMedia;
           setMedia(nextMedia);
+          setLyrics((prev) =>
+            prev && nextMedia.trackKey && prev.trackKey && prev.trackKey !== nextMedia.trackKey ? null : prev
+          );
           if (nextMedia?.source === 'browser') setBrowserBridgeConnected(true);
           break;
         }
-        case 'lyricsLoading':
+        case 'lyricsLoading': {
+          const loadingKey = (payload as { trackKey?: string })?.trackKey ?? '';
+          const curKey = mediaRef.current.trackKey;
+          if (curKey && loadingKey && loadingKey !== curKey) break;
           setLyricsLoading(true);
           break;
-        case 'lyrics':
+        }
+        case 'lyrics': {
+          const lyr = payload as LyricsPayload;
+          const curKey = mediaRef.current.trackKey;
+          if (curKey && lyr.trackKey && lyr.trackKey !== curKey) break;
           setLyricsLoading(false);
-          setLyrics(payload as LyricsPayload);
+          setLyrics(lyr);
           break;
+        }
         case 'autoStart':
           setAutoStart(Boolean((payload as { enabled?: boolean })?.enabled));
           break;
         case 'pauseState': {
           const ps = payload as { manualPaused?: boolean; paused?: boolean };
           if (typeof ps.manualPaused === 'boolean') setWallpaperPaused(ps.manualPaused);
-          break;
-        }
-        case 'searchResults': {
-          const sr = payload as { items?: SearchResult[] };
-          setSearchResults(sr.items ?? []);
-          setSearching(false);
           break;
         }
       }
@@ -243,6 +256,7 @@ export const SettingsWindowApp: React.FC = () => {
       {
         ...p.patch,
         widgetPositions: {},
+        widgetSettings: {},
         autoSavedUserPreset: backup ?? extractPresetSnapshot(config),
       },
       false
@@ -308,14 +322,6 @@ export const SettingsWindowApp: React.FC = () => {
     );
   };
 
-  const runSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = searchQuery.trim();
-    if (!q) return;
-    setSearching(true);
-    hostApi.searchTracks(q, Date.now().toString(36));
-  };
-
   const navItems: Array<{ id: Page; label: string; icon: React.FC<{ size?: number }> }> = [
     { id: 'style', label: t.tabStyle, icon: Palette },
     { id: 'lyrics', label: t.tabLyrics, icon: AlignLeft },
@@ -357,7 +363,7 @@ export const SettingsWindowApp: React.FC = () => {
             </span>
           </div>
 
-          <div className="pref-lang" role="group" aria-label="Language">
+          <div className="pref-lang" role="group" aria-label={t.languageAria}>
             <button
               className="pref-lang-btn"
               data-active={lang === 'ru' ? 'true' : 'false'}
@@ -417,7 +423,7 @@ export const SettingsWindowApp: React.FC = () => {
               }}
             >
               {media.thumbnailDataUrl ? (
-                <img src={media.thumbnailDataUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                <img src={media.thumbnailDataUrl} alt="" referrerPolicy="no-referrer" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
               ) : (
                 <Disc3 size={16} color="#747a86" />
               )}
@@ -427,7 +433,7 @@ export const SettingsWindowApp: React.FC = () => {
                 {media.hasMedia ? media.title : t.nothingPlaying}
               </div>
               <div style={{ fontSize: 11, color: '#7c828f', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 1 }}>
-                {media.hasMedia ? media.artist || media.appName : t.autoCaptureHint}
+                {media.hasMedia ? media.artist || formatAppName(media.appName, lang) : t.autoCaptureHint}
               </div>
             </div>
           </div>
@@ -444,7 +450,11 @@ export const SettingsWindowApp: React.FC = () => {
                 }}
               />
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {lyricsLoading ? t.lyricsSearching : lyrics?.found ? lyrics.source : media.appName || t.noLyrics}
+                {lyricsLoading
+                  ? t.lyricsSearching
+                  : lyrics?.found
+                    ? formatLyricsSource(lyrics.source, lang)
+                    : formatAppName(media.appName, lang) || t.noLyrics}
               </span>
             </div>
           )}
@@ -529,8 +539,8 @@ export const SettingsWindowApp: React.FC = () => {
                 <div className="pref-section-label">{t.themesSection}</div>
                 <div className="pref-group">
                   <div className="pref-row-col">
-                    {/* Compact 4-col preset swatches */}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 7 }}>
+                    {/* Curated 4-col theme swatch cards */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
                       {BUILTIN_PRESETS.map((p) => {
                         const loc = t.presets[p.id];
                         const isActive = config.activePresetId === p.id;
@@ -538,34 +548,18 @@ export const SettingsWindowApp: React.FC = () => {
                           <button
                             key={p.id}
                             onClick={() => applyBuiltinPreset(p.id)}
-                            style={{
-                              textAlign: 'left',
-                              borderRadius: 8,
-                              padding: 7,
-                              cursor: 'pointer',
-                              border: isActive ? `1.5px solid ${activeColor}` : '1px solid rgba(255,255,255,0.075)',
-                              background: isActive ? '#20232d' : '#12141a',
-                              color: '#eceef2',
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: 6,
-                              transition: 'border-color 0.12s ease, background 0.12s ease',
-                            }}
+                            className="pref-theme-card"
+                            data-active={isActive ? 'true' : 'false'}
                           >
-                            <div
-                              style={{
-                                height: 18,
-                                borderRadius: 4,
-                                background: p.previewGradient,
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'flex-end',
-                                padding: '0 4px',
-                              }}
-                            >
-                              {isActive && <Check size={11} color="#ffffff" />}
+                            <div className="pref-theme-swatch" style={{ background: p.previewGradient }}>
+                              {loc?.badge && <span className="pref-theme-pill">{loc.badge}</span>}
+                              {isActive && (
+                                <span className="pref-theme-check">
+                                  <Check size={9} color="#ffffff" strokeWidth={3} />
+                                </span>
+                              )}
                             </div>
-                            <div style={{ fontSize: 11.5, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            <div style={{ fontSize: 11.5, fontWeight: 600, padding: '0 2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                               {loc?.name ?? p.name}
                             </div>
                           </button>
@@ -855,7 +849,7 @@ export const SettingsWindowApp: React.FC = () => {
                   {config.lyricsStyle !== 'off' && (
                     <div className="pref-row-col">
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7 }}>
-                        {LYRICS_STYLES.map(({ id, icon: Icon, beta }) => {
+                        {LYRICS_STYLES.map(({ id, icon: Icon }) => {
                           const info = t.lyricsStyles[id];
                           const active = config.lyricsStyle === id;
                           return (
@@ -881,7 +875,6 @@ export const SettingsWindowApp: React.FC = () => {
                                   <Icon size={14} color={active ? activeColor : '#8b909a'} />
                                   {info.name}
                                 </span>
-                                {beta && <span className="pref-tag">{t.expBadge}</span>}
                               </div>
                               <span style={{ fontSize: 11, color: '#7c828f', lineHeight: 1.35 }}>{info.desc}</span>
                             </button>
@@ -892,6 +885,14 @@ export const SettingsWindowApp: React.FC = () => {
                         <div style={{ fontSize: 11.5, color: '#8b909a', padding: '2px 2px 0' }}>{t.scatterHint}</div>
                       )}
                     </div>
+                  )}
+                  {(config.lyricsStyle === 'cursor' || config.lyricsStyle === 'depth') && (
+                    <ToggleRow
+                      label={t.lyricsFullScreenTitle}
+                      sub={t.lyricsFullScreenSub}
+                      checked={Boolean(config.lyricsFullScreen)}
+                      onToggle={() => updateConfig({ lyricsFullScreen: !config.lyricsFullScreen })}
+                    />
                   )}
                 </div>
               </section>
@@ -989,11 +990,11 @@ export const SettingsWindowApp: React.FC = () => {
                   <ToggleRow
                     label={t.aiAlignTitle}
                     sub={t.aiAlignSub}
-                    checked={config.aiLyricsAlign !== false}
-                    onToggle={() => updateConfig({ aiLyricsAlign: !(config.aiLyricsAlign !== false) })}
+                    checked={Boolean(config.aiLyricsAlign)}
+                    onToggle={() => updateConfig({ aiLyricsAlign: !Boolean(config.aiLyricsAlign) })}
                   />
 
-                  {config.aiLyricsAlign !== false && (
+                  {Boolean(config.aiLyricsAlign) && (
                     <div className="pref-row">
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontSize: 13, fontWeight: 500, color: '#eceef2', lineHeight: 1.3 }}>{t.aiDeviceTitle}</div>
@@ -1111,16 +1112,21 @@ export const SettingsWindowApp: React.FC = () => {
                                 ['orb', t.visOrb],
                                 ['radial', t.visRadial],
                                 ['bars', t.visBars],
+                                ['lily', t.visLily],
+                                ['lycoris', t.visLycoris],
                               ] as const
-                            ).map(([k, lbl]) => (
+                            ).map(([k, lbl]) => {
+                              const isAct = config.visualizerStyle === k || (k === 'lycoris' && (config.visualizerStyle as string) === 'sakura');
+                              return (
                               <button
                                 key={k}
-                                className={`pref-btn ${config.visualizerStyle === k ? 'pref-btn-active' : ''}`}
+                                className={`pref-btn ${isAct ? 'pref-btn-active' : ''}`}
                                 onClick={() => updateConfig({ visualizerStyle: k })}
                               >
                                 {lbl}
                               </button>
-                            ))}
+                              );
+                            })}
                           </div>
                         </div>
                       </>
@@ -1336,28 +1342,35 @@ export const SettingsWindowApp: React.FC = () => {
                 </div>
               </section>
 
-              {media.sessions.length > 0 && (
-                <section>
-                  <div className="pref-section-label">{t.audioSource}</div>
-                  <div className="pref-group">
-                    <button
-                      onClick={() => {
-                        updateConfig({ selectedSessionId: 'auto' });
-                        hostApi.selectSession('auto');
-                      }}
+              <section>
+                <div className="pref-section-label">{t.audioSource}</div>
+                <div className="pref-group">
+                  <button
+                    onClick={() => {
+                      setConfig((prev) => ({ ...prev, selectedSessionId: 'auto' }));
+                      hostApi.selectSession('auto');
+                    }}
+                    className="pref-row"
+                    style={{ width: '100%', border: 'none', background: 'transparent', color: '#eceef2', cursor: 'pointer', textAlign: 'left' }}
+                  >
+                    <span style={{ fontSize: 13, fontWeight: config.selectedSessionId === 'auto' ? 600 : 500 }}>{t.autoAnyPlayer}</span>
+                    {config.selectedSessionId === 'auto' && <Check size={14} color={activeColor} />}
+                  </button>
+                  {media.sessions.length === 0 ? (
+                    <div
                       className="pref-row"
-                      style={{ width: '100%', border: 'none', background: 'transparent', color: '#eceef2', cursor: 'pointer', textAlign: 'left' }}
+                      style={{ borderTop: '1px solid rgba(255,255,255,0.055)', color: '#7c828f', fontSize: 12 }}
                     >
-                      <span style={{ fontSize: 13, fontWeight: config.selectedSessionId === 'auto' ? 600 : 500 }}>{t.autoAnyPlayer}</span>
-                      {config.selectedSessionId === 'auto' && <Check size={14} color={activeColor} />}
-                    </button>
-                    {media.sessions.map((s) => {
+                      {t.noActivePlayersHint}
+                    </div>
+                  ) : (
+                    media.sessions.map((s, si) => {
                       const active = s.isActive && config.selectedSessionId !== 'auto';
                       return (
                         <button
-                          key={s.id}
+                          key={`${s.id}-${si}`}
                           onClick={() => {
-                            updateConfig({ selectedSessionId: s.id });
+                            setConfig((prev) => ({ ...prev, selectedSessionId: s.id }));
                             hostApi.selectSession(s.id);
                           }}
                           className="pref-row"
@@ -1372,94 +1385,22 @@ export const SettingsWindowApp: React.FC = () => {
                           }}
                         >
                           <div style={{ minWidth: 0 }}>
-                            <div style={{ fontSize: 13, fontWeight: active ? 600 : 500 }}>{s.appName}</div>
+                            <div style={{ fontSize: 13, fontWeight: active ? 600 : 500 }}>
+                              {formatAppName(s.appName, lang)}
+                            </div>
                             {s.title && (
-                              <div style={{ fontSize: 11.5, color: '#7c828f', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 360 }}>
+                              <div style={{ fontSize: 11.5, color: '#7c828f', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 340 }}>
                                 {s.title}
                               </div>
                             )}
                           </div>
-                          {active && <Check size={14} color={activeColor} />}
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 11, color: '#7c828f', flexShrink: 0 }}>
+                            {formatSessionStatus(s.status, lang)}
+                            {active && <Check size={14} color={activeColor} />}
+                          </span>
                         </button>
                       );
-                    })}
-                  </div>
-                </section>
-              )}
-
-              <section>
-                <div className="pref-section-label">{t.savedTracks} ({config.pinnedTracks.length})</div>
-                <div className="pref-group">
-                  <div className="pref-row-col">
-                    <form onSubmit={runSearch} style={{ display: 'flex', gap: 6 }}>
-                      <input
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder={t.searchPlaceholder}
-                        className="pref-input"
-                        style={{ flex: 1 }}
-                      />
-                      <button type="submit" className="pref-btn">
-                        <Search size={13} /> {searching ? '...' : t.find}
-                      </button>
-                      <button type="button" className="pref-btn" onClick={() => hostApi.pickLocalAudioFile()}>
-                        <FolderOpen size={13} /> {t.addMp3}
-                      </button>
-                    </form>
-
-                    {searchResults.length > 0 && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        {searchResults.slice(0, 5).map((r) => {
-                          const item: QuickTrackItem = {
-                            id: r.id,
-                            title: r.title,
-                            artist: r.artist,
-                            query: `${r.artist} ${r.title}`.trim(),
-                            url: r.url,
-                            artworkUrl: r.artworkUrl,
-                            source: 'ytmusic',
-                            durationSec: r.durationSec,
-                          };
-                          return (
-                            <div key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px', borderRadius: 7, background: '#12141a' }}>
-                              <div style={{ flex: 1, minWidth: 0 }}>
-                                <div style={{ fontSize: 12.5, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.title}</div>
-                                <div style={{ fontSize: 11, color: '#7c828f' }}>{r.artist}</div>
-                              </div>
-                              <button className="pref-btn" style={{ padding: '4px 8px' }} onClick={() => hostApi.playTrack(item, config.preferredLauncher)}>
-                                <Play size={11} />
-                              </button>
-                              <button className="pref-btn" style={{ padding: '4px 8px' }} onClick={() => hostApi.pinTrack(item)}>
-                                {t.addFavoriteBtn}
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  {config.pinnedTracks.length === 0 ? (
-                    <div className="pref-row" style={{ justifyContent: 'center', color: '#7c828f', fontSize: 12 }}>
-                      {t.savedTracksEmpty}
-                    </div>
-                  ) : (
-                    config.pinnedTracks.map((tr) => (
-                      <div key={tr.id} className="pref-row">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-                          <button className="pref-btn" style={{ padding: 5 }} onClick={() => hostApi.playTrack(tr, config.preferredLauncher)}>
-                            <Play size={11} />
-                          </button>
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ fontSize: 12.5, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{tr.title}</div>
-                            <div style={{ fontSize: 11, color: '#7c828f' }}>{tr.artist}</div>
-                          </div>
-                        </div>
-                        <button className="pref-btn-ghost" style={{ padding: 5 }} onClick={() => hostApi.unpinTrack(tr.id)}>
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    ))
+                    })
                   )}
                 </div>
               </section>
@@ -1497,7 +1438,7 @@ export const SettingsWindowApp: React.FC = () => {
                         className="pref-row"
                         style={{ width: '100%', border: 'none', borderTop: '1px solid rgba(255,255,255,0.055)', background: 'transparent', color: '#eceef2', cursor: 'pointer', textAlign: 'left' }}
                       >
-                        <span style={{ fontSize: 13, fontWeight: active ? 600 : 500 }}>{m.name}</span>
+                        <span style={{ fontSize: 13, fontWeight: active ? 600 : 500 }}>{formatMonitorName(m, lang)}</span>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#7c828f', fontVariantNumeric: 'tabular-nums' }}>
                           {m.width}×{m.height}
                           {active && <Check size={14} color={activeColor} />}
@@ -1537,7 +1478,7 @@ export const SettingsWindowApp: React.FC = () => {
               </section>
 
               <section>
-                <div className="pref-section-label">{t.tabSystem}</div>
+                <div className="pref-section-label">{t.systemSection}</div>
                 <div className="pref-group">
                   <ToggleRow
                     label={t.pauseWallpaper}

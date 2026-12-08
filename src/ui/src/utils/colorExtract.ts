@@ -1,7 +1,6 @@
-export interface ExtractedPalette {
+interface ExtractedPalette {
   primary: string;
   secondary: string;
-  glowRgb: string;
 }
 
 function rgbToHex(r: number, g: number, b: number): string {
@@ -28,6 +27,7 @@ export function extractPaletteFromImage(imageUrl: string): Promise<ExtractedPale
 
     const img = new Image();
     img.crossOrigin = 'anonymous';
+    img.referrerPolicy = 'no-referrer';
     img.onload = () => {
       try {
         const canvas = document.createElement('canvas');
@@ -90,7 +90,6 @@ export function extractPaletteFromImage(imageUrl: string): Promise<ExtractedPale
         resolve({
           primary: rgbToHex(pr, pg, pb),
           secondary: rgbToHex(sr, sg, sb),
-          glowRgb: `${Math.round(pr)}, ${Math.round(pg)}, ${Math.round(pb)}`,
         });
       } catch {
         resolve(null);
